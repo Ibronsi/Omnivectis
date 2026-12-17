@@ -1,4 +1,4 @@
-import { SectorCategory, SimulationInputs, SimulationResult } from '../types/market';
+import { SimulationInputs, SimulationResult } from '../types/market';
 import { ECONOMIC_SECTORS } from '../data/sectorsData';
 
 export function calculateSimulation(inputs: SimulationInputs): SimulationResult {
@@ -9,6 +9,9 @@ export function calculateSimulation(inputs: SimulationInputs): SimulationResult 
     timeHorizonMonths,
     automationLevel,
     targetMonthlyExpense,
+    churnRatePercent = 3,
+    variableCostsPercent,
+    localTaxRate = 0,
   } = inputs;
 
   const activeSectors = ECONOMIC_SECTORS.filter((s) =>
@@ -28,20 +31,24 @@ export function calculateSimulation(inputs: SimulationInputs): SimulationResult 
     };
   }
 
-  // Base parameters
-  // Time and capital scaling factors
+  // Base parameters: time, capital, automation & client retention
   const hoursMultiplier = Math.min(2.5, Math.max(0.4, weeklyHours / 25));
   const capitalLeverage = Math.min(3.0, 1 + (startingCapital / 10000) * 0.4);
-  const automationEffortMultiplier = 1 + (automationLevel / 100) * 0.7; // higher automation expands capacity
-  const globalCapacityFactor = hoursMultiplier * capitalLeverage * automationEffortMultiplier;
+  const automationEffortMultiplier = 1 + (automationLevel / 100) * 0.7;
+  // Lower churn expands recurring base, high churn compresses steady-state MRR
+  const retentionMultiplier = Math.max(0.48, Math.min(1.25, 1.075 - churnRatePercent * 0.025));
+  const globalCapacityFactor =
+    hoursMultiplier * capitalLeverage * automationEffortMultiplier * retentionMultiplier;
 
-  // Diversification score based on number of distinct sectors and margin profile
+  // Diversification score based on number of distinct sectors and automation profile
   const sectorCount = activeSectors.length;
-  const diversificationScore = Math.min(100, Math.round((sectorCount / 4) * 85 + (automationLevel > 50 ? 15 : 5)));
+  const diversificationScore = Math.min(
+    100,
+    Math.round((sectorCount / 4) * 85 + (automationLevel > 50 ? 15 : 5))
+  );
 
   // Calculate sector weights and individual trajectory
   const rawRevenues = activeSectors.map((sec) => {
-    // Sector specific dynamics
     let baseMonthlyMaturity = 6000;
     if (sec.id === 'b2b_services') baseMonthlyMaturity = 9500;
     if (sec.id === 'ai_deeptech') baseMonthlyMaturity = 12000;
@@ -50,7 +57,6 @@ export function calculateSimulation(inputs: SimulationInputs): SimulationResult 
     if (sec.id === 'proptech') baseMonthlyMaturity = 8500;
     if (sec.id === 'digital_commerce') baseMonthlyMaturity = 7500;
 
-    // Weight influenced by sector margin
     const marginRatio = sec.averageMargin / 100;
     const finalSectorMrr = Math.round(
       baseMonthlyMaturity * marginRatio * (globalCapacityFactor / Math.sqrt(sectorCount))
@@ -71,8 +77,16 @@ export function calculateSimulation(inputs: SimulationInputs): SimulationResult 
     sectorId: item.sectorId,
     name: item.name,
     monthlyRevenue: item.monthlyRevenue,
-    sharePercent: totalProjectedMrr > 0 ? Math.round((item.monthlyRevenue / totalProjectedMrr) * 100) : 0,
+    sharePercent:
+      totalProjectedMrr > 0 ? Math.round((item.monthlyRevenue / totalProjectedMrr) * 100) : 0,
   }));
+
+  const effectiveVariableCostRate =
+    typeof variableCostsPercent === 'number'
+      ? Math.max(0.02, Math.min(0.85, variableCostsPercent / 100))
+      : 0.22 - (automationLevel / 100) * 0.08;
+  const effectiveTaxRate = Math.max(0, Math.min(0.6, localTaxRate / 100));
+  const fixedCost = targetMonthlyExpense + 250;
 
   // Build monthly timeline
   const monthlyTimeline: SimulationResult['monthlyTimeline'] = [];
@@ -80,16 +94,15 @@ export function calculateSimulation(inputs: SimulationInputs): SimulationResult 
   let breakEvenMonth = 0;
 
   for (let m = 1; m <= timeHorizonMonths; m++) {
-    // S-curve ramp-up: rampFactor from 0.05 at month 1 to 1.0 at month 12
     const rampFactor = 1 / (1 + Math.exp(-0.45 * (m - 4.5)));
     const monthGrossRevenue = Math.round(totalProjectedMrr * rampFactor);
-
-    // Operating costs: baseline tools, server, API, marketing + targetMonthlyExpense
-    const variableCostRate = 0.22 - (automationLevel / 100) * 0.08; // 14% to 22%
-    const fixedCost = targetMonthlyExpense + 250;
-    const monthCosts = Math.round(fixedCost + monthGrossRevenue * variableCostRate);
-
+    const variableCosts = monthGrossRevenue * effectiveVariableCostRate;
+    const operatingCosts = fixedCost + variableCosts;
+    const preTaxProfit = monthGrossRevenue - operatingCosts;
+    const taxCharge = preTaxProfit > 0 ? preTaxProfit * effectiveTaxRate : 0;
+    const monthCosts = Math.round(operatingCosts + taxCharge);
     const netProfit = monthGrossRevenue - monthCosts;
+
     cumulativeCash += netProfit;
 
     if (cumulativeCash > startingCapital && breakEvenMonth === 0 && m > 1) {
@@ -106,15 +119,19 @@ export function calculateSimulation(inputs: SimulationInputs): SimulationResult 
   }
 
   if (breakEvenMonth === 0) {
-    // If not broken even yet, set to horizon + 1
-    breakEvenMonth = Math.min(timeHorizonMonths, Math.ceil(startingCapital / Math.max(1, totalProjectedMrr * 0.3)));
+    breakEvenMonth = timeHorizonMonths + 1;
   }
 
   const projectedArr = totalProjectedMrr * 12;
-  const averageNetMargin = 0.65 + (automationLevel / 100) * 0.15;
-  const projectedEbitda = Math.round(projectedArr * averageNetMargin);
+  const steadyOperatingProfit = projectedArr * (1 - effectiveVariableCostRate) - fixedCost * 12;
+  const steadyPostTax =
+    steadyOperatingProfit > 0
+      ? steadyOperatingProfit * (1 - effectiveTaxRate)
+      : steadyOperatingProfit;
+  const projectedEbitda = Math.round(steadyPostTax);
   const netGain = cumulativeCash - startingCapital;
-  const roiPercentage = startingCapital > 0 ? Math.round((netGain / startingCapital) * 100) : Math.round(netGain / 10);
+  const roiPercentage =
+    startingCapital > 0 ? Math.round((netGain / startingCapital) * 100) : Math.round(netGain / 10);
 
   return {
     projectedMrr: totalProjectedMrr,

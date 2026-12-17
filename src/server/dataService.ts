@@ -9,6 +9,7 @@ import {
   launchKits,
   opportunities,
   pipelineItems,
+  realProspects,
   realSales,
   savedArbitrages,
   savedBlueprints,
@@ -22,6 +23,7 @@ import {
   DigitalLaunchKit,
   LiveFxRates,
   PhysicalExploitationPlan,
+  RealProspect,
   RealSaleRecord,
   SavedArbitrageRecord,
   SavedBlueprintRecord,
@@ -221,6 +223,15 @@ function decodeHtmlEntities(str: string): string {
     .trim();
 }
 
+function trimCleanly(text: string, maxLen: number): string {
+  const cleaned = text.replace(/\s+/g, ' ').trim();
+  if (cleaned.length <= maxLen) return cleaned;
+  const sliced = cleaned.slice(0, maxLen);
+  const lastSpace = sliced.lastIndexOf(' ');
+  const safe = lastSpace > Math.floor(maxLen * 0.6) ? sliced.slice(0, lastSpace) : sliced;
+  return `${safe.replace(/[.,;:\-–'’]+$/g, '').trim()}…`;
+}
+
 function extractXmlItems(xml: string): { title: string; link: string; pubDate: string; desc: string }[] {
   const items: { title: string; link: string; pubDate: string; desc: string }[] = [];
 
@@ -245,7 +256,7 @@ function extractXmlItems(xml: string): { title: string; link: string; pubDate: s
         title: decodeHtmlEntities(titleMatch),
         link: linkMatch.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').trim(),
         pubDate: pubDateMatch ? pubDateMatch.trim() : new Date().toISOString(),
-        desc: descMatch ? decodeHtmlEntities(descMatch).slice(0, 320) : '',
+        desc: descMatch ? trimCleanly(decodeHtmlEntities(descMatch), 300) : '',
       });
     }
   }
@@ -269,7 +280,7 @@ function extractXmlItems(xml: string): { title: string; link: string; pubDate: s
           title: decodeHtmlEntities(titleMatch),
           link: linkAttr.trim(),
           pubDate: pubDateMatch ? pubDateMatch.trim() : new Date().toISOString(),
-          desc: descMatch ? decodeHtmlEntities(descMatch).slice(0, 320) : '',
+          desc: descMatch ? trimCleanly(decodeHtmlEntities(descMatch), 300) : '',
         });
       }
     }
@@ -278,59 +289,34 @@ function extractXmlItems(xml: string): { title: string; link: string; pubDate: s
   return items;
 }
 
+const NON_ECONOMIC_EXCLUSION_RE =
+  /\b(massacre|massacr[ée]s?|meurtri[èe]res?|repr[ée]sailles|milices?|ethnie|ethnique|viol|viols|assassinat|attentat|jihadiste|terroriste|otages?|bombardement|fusillade|tuerie|tu[ée]s|morts?\s+dans\s+une\s+attaque|mandats?\s+d['’]arr[êe]t|can\s+20\d\d|coupe\s+d['’]afrique|football|match|population[s]?\s+musulmane|taux\s+de\s+fer)\b/i;
+
+const ECONOMIC_RELEVANCE_RE =
+  /\b([ée]conomi\w*|entreprise\w*|pme|march[ée]s?|commerce|commercial\w*|export\w*|import\w*|douane\w*|investissement\w*|investir|financement|banque\w*|cr[ée]dit|fcfa|cfa|monnaie|inflation|prix|tarif\w*|budget|fiscal\w*|imp[ôo]t\w*|taxe\w*|industrie\w*|usine\w*|minier|mini[èe]re|p[ée]trole|gaz|[ée]nergie|solaire|[ée]lectricit[ée]|port|autoroute|route|transport|logistique|agricol\w*|r[ée]colte|c[ée]r[ée]ale|boulang\w*|emploi|salaire|gr[èe]ve|start-?up|technologi\w*|num[ée]rique|intelligence\s+artificielle|t[ée]l[ée]com\w*|business|trade|market|bank|deal|power|highway|terminal|procurement|mining)\b/i;
+
 function detectCountryCode(textLower: string, defaultCountry?: CountryCode): CountryCode | undefined {
+  // Never confuse Nigeria ("État de Niger" / "Niger State") with République du Niger (NER)
+  const sanitizedForNiger = textLower
+    .replace(/(?:[ée]tat\s+de\s+niger|niger\s+state|nig[ée]ria\w*|nigeria\w*)/gi, ' ');
+
   if (
-    textLower.includes('niger') ||
-    textLower.includes('niamey') ||
-    textLower.includes('maradi') ||
-    textLower.includes('zinder') ||
-    textLower.includes('agadez') ||
-    textLower.includes('tahoua') ||
-    textLower.includes('dosso')
+    /\b(r[ée]publique du niger|niger|niamey|maradi|zinder|agadez|tahoua|dosso|tillab[ée]ri|diffa|nig[ée]rien(?:ne)?s?)\b/i.test(
+      sanitizedForNiger
+    )
   ) {
     return 'NER';
   }
-  if (
-    textLower.includes('sénégal') ||
-    textLower.includes('senegal') ||
-    textLower.includes('dakar') ||
-    textLower.includes('thiès') ||
-    textLower.includes('casamance')
-  ) {
+  if (/\b(s[ée]n[ée]gal\w*|dakar|thi[èe]s|casamance)\b/i.test(textLower)) {
     return 'SEN';
   }
-  if (
-    textLower.includes("côte d'ivoire") ||
-    textLower.includes("cote d'ivoire") ||
-    textLower.includes('abidjan') ||
-    textLower.includes('ivory coast') ||
-    textLower.includes('ivoirien') ||
-    textLower.includes('bouaké')
-  ) {
+  if (/\b(c[ôo]te\s+d['’]ivoire|abidjan|ivory\s+coast|ivoirien(?:ne)?s?|bouak[ée]|yamoussoukro)\b/i.test(textLower)) {
     return 'CIV';
   }
-  if (
-    textLower.includes('france') ||
-    textLower.includes('français') ||
-    textLower.includes('francais') ||
-    textLower.includes('paris') ||
-    textLower.includes('bercy') ||
-    textLower.includes('insee') ||
-    textLower.includes('cac 40') ||
-    textLower.includes('urssaf')
-  ) {
+  if (/\b(france|fran[çc]ais(?:e)?s?|paris|bercy|insee|cac\s*40|urssaf)\b/i.test(textLower)) {
     return 'FRA';
   }
-  if (
-    textLower.includes('états-unis') ||
-    textLower.includes('etats-unis') ||
-    textLower.includes('united states') ||
-    textLower.includes('u.s.') ||
-    textLower.includes('federal reserve') ||
-    textLower.includes('wall street') ||
-    textLower.includes('nasdaq') ||
-    textLower.includes('washington')
-  ) {
+  if (/\b([ée]tats-unis|etats-unis|united\s+states|u\.s\.|federal\s+reserve|wall\s+street|nasdaq|washington)\b/i.test(textLower)) {
     return 'USA';
   }
   return defaultCountry;
@@ -342,92 +328,71 @@ function classifyArticleToSignal(
   sourceName: string,
   region: 'niger_uemoa' | 'europe' | 'global',
   defaultCountry?: CountryCode,
-  isGlobalSource?: boolean
+  isGlobalSource?: boolean,
+  requireEconomicFilter?: boolean
 ): SignalItem | null {
-  const text = `${item.title} ${item.desc}`.toLowerCase();
+  const combinedText = `${item.title} ${item.desc}`;
+  const text = combinedText.toLowerCase();
 
   if (!item.link || !sourceName) return null;
+
+  // Reject tragic violence, crime, sports, or off-topic human-interest stories
+  if (NON_ECONOMIC_EXCLUSION_RE.test(combinedText)) {
+    return null;
+  }
+
+  // General-news feeds (RFI Afrique, BBC Afrique) must match at least one economic/business signal keyword
+  if (requireEconomicFilter && !ECONOMIC_RELEVANCE_RE.test(combinedText)) {
+    return null;
+  }
 
   let sectorId = 'b2b_services';
   let sectorName = 'B2B Services & Conseil';
   let category: SignalItem['category'] = 'reglementaire';
 
   if (
-    text.includes('ia') ||
-    text.includes('ai ') ||
-    text.includes('intelligence') ||
-    text.includes('tech') ||
-    text.includes('logiciel') ||
-    text.includes('numérique') ||
-    text.includes('software') ||
-    text.includes('cloud')
+    /\b(ia|ai|intelligence\s+artificielle|artificial\s+intelligence|deep\s?tech|machine\s+learning|nvidia|openai|chatgpt|logiciel|software|cloud|num[ée]rique|cybers[ée]curit[ée]|piratage|tech|technologi\w*)\b/i.test(
+      combinedText
+    )
   ) {
     sectorId = 'ai_deeptech';
     sectorName = 'Intelligence Artificielle & DeepTech';
     category = 'ia_tech';
   } else if (
-    text.includes('banque') ||
-    text.includes('bank') ||
-    text.includes('finance') ||
-    text.includes('monnaie') ||
-    text.includes('paiement') ||
-    text.includes('taux') ||
-    text.includes('rate') ||
-    text.includes('fcfa') ||
-    text.includes('cfa') ||
-    text.includes('crédit') ||
-    text.includes('fed') ||
-    text.includes('bce') ||
-    text.includes('inflation')
+    /\b(banque\w*|bank\w*|finance|financier\w*|monnaie|paiement|revolut|taux|rate|fcfa|cfa|cr[ée]dit|fed|bce|inflation|budget|investiss\w*|bours\w*|milliards?)\b/i.test(
+      combinedText
+    )
   ) {
     sectorId = 'fintech';
     sectorName = 'FinTech & Arbitrage de Flux';
     category = 'finance_taux';
   } else if (
-    text.includes('climat') ||
-    text.includes('énergie') ||
-    text.includes('energie') ||
-    text.includes('energy') ||
-    text.includes('solaire') ||
-    text.includes('solar') ||
-    text.includes('carbone') ||
-    text.includes('électricité') ||
-    text.includes('pétrole') ||
-    text.includes('oil')
+    /\b(climat|[ée]nergie|energie|energy|solaire|solar|carbone|[ée]lectricit[ée]|power|mw|p[ée]trole|oil|gaz|minier|mini[èe]re|mining|cuivre)\b/i.test(
+      combinedText
+    )
   ) {
     sectorId = 'cleantech';
     sectorName = 'Énergie & Transition Climat';
     category = 'energie_matiere';
   } else if (
-    text.includes('agri') ||
-    text.includes('agricole') ||
-    text.includes('céréale') ||
-    text.includes('alimentaire') ||
-    text.includes('récolte') ||
-    text.includes('food') ||
-    text.includes('coton') ||
-    text.includes('cacao')
+    /\b(agri\w*|c[ée]r[ée]ale\w*|alimentaire\w*|r[ée]colte\w*|food|coton|cacao|pain|boulang\w*|p[êe]cheurs?)\b/i.test(
+      combinedText
+    )
   ) {
     sectorId = 'agritech';
     sectorName = 'AgriTech & Souveraineté Alimentaire';
     category = 'energie_matiere';
   } else if (
-    text.includes('transport') ||
-    text.includes('port') ||
-    text.includes('camion') ||
-    text.includes('fret') ||
-    text.includes('corridor') ||
-    text.includes('logistique') ||
-    text.includes('supply') ||
-    text.includes('shipping') ||
-    text.includes('export')
+    /\b(transport|port|terminal|camion|fret|corridor|logistique|supply|shipping|export\w*|import\w*|douane\w*|autoroute|highway|route)\b/i.test(
+      combinedText
+    )
   ) {
     sectorId = 'logistics';
     sectorName = 'Supply Chain & Logistique';
     category = 'supply_chain';
   }
 
-  const cleanContext = item.desc ? item.desc.slice(0, 320) : '';
+  const cleanContext = item.desc ? trimCleanly(item.desc, 300) : '';
   const detectedCountry = detectCountryCode(text, defaultCountry);
 
   return {
@@ -494,6 +459,7 @@ interface RssSourceConfig {
   countryCodes: CountryCode[];
   defaultCountry?: CountryCode;
   isGlobalSource?: boolean;
+  requireEconomicFilter?: boolean;
   limit: number;
 }
 
@@ -512,6 +478,7 @@ const RSS_SOURCES: RssSourceConfig[] = [
     url: 'https://www.rfi.fr/fr/afrique/rss',
     region: 'niger_uemoa',
     countryCodes: ['NER', 'SEN', 'CIV'],
+    requireEconomicFilter: true,
     limit: 5,
   },
   {
@@ -520,6 +487,7 @@ const RSS_SOURCES: RssSourceConfig[] = [
     url: 'https://feeds.bbci.co.uk/afrique/rss.xml',
     region: 'niger_uemoa',
     countryCodes: ['NER', 'SEN', 'CIV'],
+    requireEconomicFilter: true,
     limit: 4,
   },
   {
@@ -896,14 +864,16 @@ async function fetchRssSource(
     const items = extractXmlItems(xml);
     const signals: SignalItem[] = [];
 
-    for (const item of items.slice(0, config.limit)) {
+    for (const item of items) {
+      if (signals.length >= config.limit) break;
       const sig = classifyArticleToSignal(
         item,
         config.id,
         config.name,
         config.region,
         config.defaultCountry,
-        config.isGlobalSource
+        config.isGlobalSource,
+        config.requireEconomicFilter
       );
       if (sig) signals.push(sig);
     }
@@ -1832,6 +1802,9 @@ export async function addValidationItem(
       countryCode: newItem.countryCode,
       status: newItem.status,
       createdAt: newItem.createdAt,
+      deliveryChannel: newItem.deliveryChannel || null,
+      deliveryTarget: newItem.deliveryTarget || newItem.targetRecipient || null,
+      deliverySubject: newItem.deliverySubject || null,
       deliveryStatus: 'not_sent',
     });
 
@@ -2275,6 +2248,206 @@ export async function saveCompanyProfile(
   } catch (error) {
     console.error('Database query failed in saveCompanyProfile:', error);
     throw new Error('Impossible de sauvegarder le profil entreprise.', { cause: error });
+  }
+}
+
+// ----------------- REAL PROSPECTS DISCOVERY PERSISTENCE (PostgreSQL) -----------------
+
+export async function getRealProspects(userUid: string): Promise<RealProspect[]> {
+  try {
+    const rows = await db
+      .select()
+      .from(realProspects)
+      .where(eq(realProspects.userUid, userUid))
+      .orderBy(desc(realProspects.createdAt))
+      .limit(100);
+
+    return rows.map((r) => ({
+      id: r.id,
+      companyName: r.companyName,
+      sectorOrActivity: r.sectorOrActivity,
+      location: r.location,
+      countryCode: r.countryCode as CountryCode,
+      opportunityTitle: r.opportunityTitle,
+      signalType: r.signalType as RealProspect['signalType'],
+      detectedSituation: r.detectedSituation,
+      whyTheyNeedYou: r.whyTheyNeedYou,
+      publicContact: r.publicContact,
+      websiteUrl: r.websiteUrl,
+      sourceTitle: r.sourceTitle,
+      sourceUrl: r.sourceUrl,
+      groundingSources: Array.isArray(r.groundingSources) ? r.groundingSources : [],
+      suggestedPitch: r.suggestedPitch,
+      suggestedSubject: r.suggestedSubject,
+      status: r.status as RealProspect['status'],
+      notes: r.notes,
+      createdAt: r.createdAt,
+    }));
+  } catch (error) {
+    console.error('Database query failed in getRealProspects:', error);
+    throw new Error('Impossible de charger les prospects depuis PostgreSQL.', { cause: error });
+  }
+}
+
+export async function saveDiscoveredProspects(
+  userUid: string,
+  items: Omit<RealProspect, 'id' | 'createdAt'>[],
+  discoveryMode: 'google_search_grounding' | 'real_sources_ai' | 'real_sources_direct' = 'google_search_grounding'
+): Promise<RealProspect[]> {
+  try {
+    const nowIso = new Date().toISOString();
+    const records: RealProspect[] = items.map((item, idx) => ({
+      ...item,
+      id: `pros-${Date.now()}-${idx}-${Math.random().toString(36).substring(2, 6)}`,
+      createdAt: nowIso,
+    }));
+
+    if (records.length > 0) {
+      await db.insert(realProspects).values(
+        records.map((r) => ({
+          id: r.id,
+          userUid,
+          companyName: r.companyName,
+          sectorOrActivity: r.sectorOrActivity,
+          location: r.location,
+          countryCode: r.countryCode,
+          opportunityTitle: r.opportunityTitle,
+          signalType: r.signalType,
+          detectedSituation: r.detectedSituation,
+          whyTheyNeedYou: r.whyTheyNeedYou,
+          publicContact: r.publicContact || '',
+          websiteUrl: r.websiteUrl || '',
+          sourceTitle: r.sourceTitle || '',
+          sourceUrl: r.sourceUrl || '',
+          groundingSources: r.groundingSources || [],
+          suggestedPitch: r.suggestedPitch,
+          suggestedSubject: r.suggestedSubject,
+          status: r.status || 'a_contacter',
+          notes: r.notes || '',
+          createdAt: r.createdAt,
+        }))
+      );
+    }
+
+    const all = await getRealProspects(userUid);
+    emitWorkspaceEvent('workspace_updated', { kind: 'prospects', prospects: all }, userUid);
+
+    const sourceLabel =
+      discoveryMode === 'google_search_grounding'
+        ? 'Google Search en direct'
+        : discoveryMode === 'real_sources_ai'
+        ? 'Banque Mondiale, OpenStreetMap & Presse (synthèse IA)'
+        : 'Banque Mondiale, OpenStreetMap & Presse (collecte directe)';
+
+    await appendAuditLog(userUid, {
+      actionType: 'prospects_discovered',
+      actor: discoveryMode === 'real_sources_direct' ? 'agent_serveur' : 'gemini_api',
+      description: `${records.length} entreprise(s) ou organisation(s) réelle(s) identifiée(s) via ${sourceLabel}`,
+      provenanceDetails: records[0]?.opportunityTitle || 'Recherche prospects',
+      status: 'success',
+    });
+
+    return records;
+  } catch (error) {
+    console.error('Database query failed in saveDiscoveredProspects:', error);
+    throw new Error('Impossible d’enregistrer les prospects découverts.', { cause: error });
+  }
+}
+
+export async function updateRealProspect(
+  userUid: string,
+  id: string,
+  patch: Partial<Pick<RealProspect, 'status' | 'notes' | 'publicContact' | 'suggestedPitch' | 'suggestedSubject'>>
+): Promise<RealProspect | null> {
+  try {
+    const updateSet: Record<string, unknown> = {};
+    if (patch.status !== undefined) updateSet.status = patch.status;
+    if (patch.notes !== undefined) updateSet.notes = patch.notes;
+    if (patch.publicContact !== undefined) updateSet.publicContact = patch.publicContact;
+    if (patch.suggestedPitch !== undefined) updateSet.suggestedPitch = patch.suggestedPitch;
+    if (patch.suggestedSubject !== undefined) updateSet.suggestedSubject = patch.suggestedSubject;
+
+    if (Object.keys(updateSet).length === 0) {
+      const existing = await db
+        .select()
+        .from(realProspects)
+        .where(and(eq(realProspects.id, id), eq(realProspects.userUid, userUid)))
+        .limit(1);
+      if (existing.length === 0) return null;
+      const r = existing[0];
+      return {
+        id: r.id,
+        companyName: r.companyName,
+        sectorOrActivity: r.sectorOrActivity,
+        location: r.location,
+        countryCode: r.countryCode as CountryCode,
+        opportunityTitle: r.opportunityTitle,
+        signalType: r.signalType as RealProspect['signalType'],
+        detectedSituation: r.detectedSituation,
+        whyTheyNeedYou: r.whyTheyNeedYou,
+        publicContact: r.publicContact,
+        websiteUrl: r.websiteUrl,
+        sourceTitle: r.sourceTitle,
+        sourceUrl: r.sourceUrl,
+        groundingSources: Array.isArray(r.groundingSources) ? r.groundingSources : [],
+        suggestedPitch: r.suggestedPitch,
+        suggestedSubject: r.suggestedSubject,
+        status: r.status as RealProspect['status'],
+        notes: r.notes,
+        createdAt: r.createdAt,
+      };
+    }
+
+    const updated = await db
+      .update(realProspects)
+      .set(updateSet)
+      .where(and(eq(realProspects.id, id), eq(realProspects.userUid, userUid)))
+      .returning();
+
+    if (updated.length === 0) return null;
+    const r = updated[0];
+    const mapped: RealProspect = {
+      id: r.id,
+      companyName: r.companyName,
+      sectorOrActivity: r.sectorOrActivity,
+      location: r.location,
+      countryCode: r.countryCode as CountryCode,
+      opportunityTitle: r.opportunityTitle,
+      signalType: r.signalType as RealProspect['signalType'],
+      detectedSituation: r.detectedSituation,
+      whyTheyNeedYou: r.whyTheyNeedYou,
+      publicContact: r.publicContact,
+      websiteUrl: r.websiteUrl,
+      sourceTitle: r.sourceTitle,
+      sourceUrl: r.sourceUrl,
+      groundingSources: Array.isArray(r.groundingSources) ? r.groundingSources : [],
+      suggestedPitch: r.suggestedPitch,
+      suggestedSubject: r.suggestedSubject,
+      status: r.status as RealProspect['status'],
+      notes: r.notes,
+      createdAt: r.createdAt,
+    };
+
+    const all = await getRealProspects(userUid);
+    emitWorkspaceEvent('workspace_updated', { kind: 'prospects', prospects: all }, userUid);
+    return mapped;
+  } catch (error) {
+    console.error('Database query failed in updateRealProspect:', error);
+    throw new Error('Impossible de mettre à jour le prospect.', { cause: error });
+  }
+}
+
+export async function deleteRealProspect(userUid: string, id: string): Promise<RealProspect[]> {
+  try {
+    await db
+      .delete(realProspects)
+      .where(and(eq(realProspects.id, id), eq(realProspects.userUid, userUid)));
+    const all = await getRealProspects(userUid);
+    emitWorkspaceEvent('workspace_updated', { kind: 'prospects', prospects: all }, userUid);
+    return all;
+  } catch (error) {
+    console.error('Database query failed in deleteRealProspect:', error);
+    throw new Error('Impossible de supprimer le prospect.', { cause: error });
   }
 }
 

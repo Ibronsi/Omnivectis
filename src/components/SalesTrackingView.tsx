@@ -38,6 +38,7 @@ import { GEO_PROFILES } from '../data/geoProfiles';
 import { convertCurrency, getEffectiveFxRateToEur } from '../utils/currency';
 import { subscribeLiveEvent } from '../utils/liveStream';
 import { useTheme } from '../hooks/useTheme';
+import { parseJsonResponse, triggerBlobDownload } from '../utils/api';
 
 interface SalesTrackingViewProps {
   countryCode: CountryCode;
@@ -54,11 +55,12 @@ export const SalesTrackingView: React.FC<SalesTrackingViewProps> = ({ countryCod
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isAdding, setIsAdding] = useState<boolean>(false);
   const [editingSaleId, setEditingSaleId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'encaisse' | 'en_attente'>('all');
   const [indicativeMonthlyTarget, setIndicativeMonthlyTarget] = useState<number>(
-    countryCode === 'NER' ? 2500000 : 4000
+    ['NER', 'SEN', 'CIV'].includes(countryCode) ? 2500000 : 4000
   );
 
   // Form State
@@ -87,12 +89,16 @@ export const SalesTrackingView: React.FC<SalesTrackingViewProps> = ({ countryCod
     setNotes('');
   };
 
+  const fetchSeqRef = React.useRef<number>(0);
+
   const fetchSales = async () => {
+    const seq = ++fetchSeqRef.current;
     setLoading(true);
     setErrorMsg(null);
     try {
       const res = await fetch('/api/sales');
-      const data = await res.json();
+      const data = await parseJsonResponse(res);
+      if (seq !== fetchSeqRef.current) return;
       if (!res.ok) {
         throw new Error(data?.error || `Erreur serveur HTTP ${res.status}`);
       }
@@ -100,16 +106,21 @@ export const SalesTrackingView: React.FC<SalesTrackingViewProps> = ({ countryCod
         setSales(data.sales);
       }
     } catch (e: any) {
+      if (seq !== fetchSeqRef.current) return;
       setErrorMsg(e?.message || 'Impossible de charger les encaissements.');
     } finally {
-      setLoading(false);
+      if (seq === fetchSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
     fetchSales();
-    setCurrency(currentProfile.currency);
-    setPaymentMethod(currentProfile.mobileMoney[0] || currentProfile.banks[0] || 'Mobile Money');
+    if (!editingSaleId) {
+      setCurrency(currentProfile.currency);
+      setPaymentMethod(currentProfile.mobileMoney[0] || currentProfile.banks[0] || 'Mobile Money');
+    }
     setIndicativeMonthlyTarget(countryCode === 'NER' || countryCode === 'SEN' || countryCode === 'CIV' ? 2500000 : 4000);
   }, [countryCode]);
 
@@ -119,7 +130,10 @@ export const SalesTrackingView: React.FC<SalesTrackingViewProps> = ({ countryCod
         setSales(payload.sales);
       }
     });
-    return () => unsub();
+    return () => {
+      fetchSeqRef.current += 1;
+      unsub();
+    };
   }, []);
 
   const handleSaveSale = async (e: React.FormEvent) => {
@@ -145,7 +159,7 @@ export const SalesTrackingView: React.FC<SalesTrackingViewProps> = ({ countryCod
             notes,
           }),
         });
-        const data = await res.json();
+        const data = await parseJsonResponse(res);
         if (!res.ok) {
           throw new Error(data?.error || `Erreur serveur HTTP ${res.status}`);
         }
@@ -170,7 +184,7 @@ export const SalesTrackingView: React.FC<SalesTrackingViewProps> = ({ countryCod
             notes,
           }),
         });
-        const data = await res.json();
+        const data = await parseJsonResponse(res);
         if (!res.ok) {
           throw new Error(data?.error || `Erreur serveur HTTP ${res.status}`);
         }
@@ -211,7 +225,7 @@ export const SalesTrackingView: React.FC<SalesTrackingViewProps> = ({ countryCod
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ status: 'encaisse' }),
       });
-      const data = await res.json();
+      const data = await parseJsonResponse(res);
       if (!res.ok) {
         throw new Error(data?.error || `Erreur serveur HTTP ${res.status}`);
       }
@@ -226,10 +240,15 @@ export const SalesTrackingView: React.FC<SalesTrackingViewProps> = ({ countryCod
   };
 
   const handleDeleteSale = async (id: string) => {
+    if (confirmDeleteId !== id) {
+      setConfirmDeleteId(id);
+      return;
+    }
+    setConfirmDeleteId(null);
     setErrorMsg(null);
     try {
       const res = await fetch(`/api/sales/${id}`, { method: 'DELETE' });
-      const data = await res.json();
+      const data = await parseJsonResponse(res);
       if (!res.ok || data?.status === 'error') {
         throw new Error(data?.error || `Erreur suppression HTTP ${res.status}`);
       }
@@ -285,16 +304,12 @@ export const SalesTrackingView: React.FC<SalesTrackingViewProps> = ({ countryCod
       escapeCell(s.notes || ''),
     ]);
     const csvContent = '\uFEFF' + [headers.map(escapeCell).join(';'), ...rows.map((r) => r.join(';'))].join('\r\n');
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
     const dateStr = new Date().toISOString().split('T')[0];
-    link.href = url;
-    link.setAttribute('download', `omnivectis_encaissements_${countryCode}_${dateStr}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    triggerBlobDownload(
+      csvContent,
+      `omnivectis_encaissements_${countryCode}_${dateStr}.csv`,
+      'text/csv;charset=utf-8;'
+    );
   };
 
   // Aggregated Statistics (normalized into active country currency via live FX)
@@ -470,6 +485,9 @@ export const SalesTrackingView: React.FC<SalesTrackingViewProps> = ({ countryCod
                   <option value="XOF">XOF</option>
                   <option value="EUR">EUR</option>
                   <option value="USD">USD</option>
+                  {!['XOF', 'EUR', 'USD'].includes(currency) && currency && (
+                    <option value={currency}>{currency}</option>
+                  )}
                 </select>
               </div>
             </div>
@@ -510,8 +528,18 @@ export const SalesTrackingView: React.FC<SalesTrackingViewProps> = ({ countryCod
                     {t} (Transfert / Carte)
                   </option>
                 ))}
+                <option value="Lien de paiement / Carte">Lien de paiement / Carte</option>
                 <option value="Espèces / Cash">Espèces / Règlement direct</option>
                 <option value="Stripe / Carte Internationale">Stripe / Carte bancaire</option>
+                {![
+                  ...currentProfile.mobileMoney,
+                  ...currentProfile.banks,
+                  ...currentProfile.transferAgencies,
+                  'Lien de paiement / Carte',
+                  'Espèces / Cash',
+                  'Stripe / Carte Internationale',
+                ].includes(paymentMethod) &&
+                  paymentMethod && <option value={paymentMethod}>{paymentMethod}</option>}
               </select>
             </div>
 
@@ -688,7 +716,11 @@ export const SalesTrackingView: React.FC<SalesTrackingViewProps> = ({ countryCod
                   tick={{ fill: isDark ? '#A8A29E' : '#78716C', fontSize: 10 }}
                   axisLine={false}
                   tickLine={false}
-                  tickFormatter={(val) => `${(val / 1000).toFixed(0)}k`}
+                  tickFormatter={(val: number) => {
+                    if (Math.abs(val) >= 1_000_000) return `${(val / 1_000_000).toFixed(1)}M`;
+                    if (Math.abs(val) >= 1000) return `${(val / 1000).toFixed(0)}k`;
+                    return `${Math.round(val)}`;
+                  }}
                 />
                 <Tooltip
                   formatter={(val: any) => [`${Number(val).toLocaleString('fr-FR')} ${currentProfile.currency}`, 'Montant']}
@@ -906,10 +938,15 @@ export const SalesTrackingView: React.FC<SalesTrackingViewProps> = ({ countryCod
                         <button
                           type="button"
                           onClick={() => handleDeleteSale(sale.id)}
-                          className="p-1 text-stone-400 hover:text-rose-700 dark:hover:text-rose-400 transition-colors cursor-pointer"
-                          title="Supprimer la vente"
+                          onBlur={() => setConfirmDeleteId((curr) => (curr === sale.id ? null : curr))}
+                          className={`p-1 rounded-lg text-[10px] font-medium transition-colors cursor-pointer ${
+                            confirmDeleteId === sale.id
+                              ? 'bg-rose-600 text-white px-2'
+                              : 'text-stone-400 hover:text-rose-700 dark:hover:text-rose-400'
+                          }`}
+                          title={confirmDeleteId === sale.id ? 'Cliquer pour confirmer la suppression' : 'Supprimer la vente'}
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          {confirmDeleteId === sale.id ? 'Confirmer' : <Trash2 className="w-3.5 h-3.5" />}
                         </button>
                       </div>
                     </td>

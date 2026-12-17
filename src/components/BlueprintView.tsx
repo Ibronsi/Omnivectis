@@ -15,6 +15,7 @@ import {
   Trash2,
   History,
   Printer,
+  Users,
 } from 'lucide-react';
 import {
   AIExecutionBlueprint,
@@ -24,32 +25,61 @@ import {
 } from '../types/market';
 import { ECONOMIC_SECTORS } from '../data/sectorsData';
 import { subscribeLiveEvent } from '../utils/liveStream';
+import { parseJsonResponse, safeCopyToClipboard } from '../utils/api';
 
 interface BlueprintViewProps {
   initialSectorId?: SectorCategory;
   initialTargetRevenue?: string;
+  initialNicheTitle?: string;
+  initialNonce?: number;
   onSaveToPipeline: (blueprint: AIExecutionBlueprint, sector: EconomicSector, nicheTitle: string) => void;
+  onFindProspects?: (title: string, summary: string) => void;
 }
 
 export const BlueprintView: React.FC<BlueprintViewProps> = ({
   initialSectorId = 'ai_deeptech',
   initialTargetRevenue = '15 000 € / mois',
+  initialNicheTitle = '',
+  initialNonce = 0,
   onSaveToPipeline,
+  onFindProspects,
 }) => {
   const [selectedSectorId, setSelectedSectorId] = useState<SectorCategory>(initialSectorId);
   const [targetRevenue, setTargetRevenue] = useState<string>(initialTargetRevenue);
-  const [capitalBudget, setCapitalBudget] = useState<string>('0€ à 1 500€ (Amorçage Lean)');
+  const [capitalBudget, setCapitalBudget] = useState<string>('0€ (Bootstrap total sans capital)');
   const [businessModel, setBusinessModel] = useState<string>('SaaS B2B & Abonnements Récurrents');
   const [userSkills, setUserSkills] = useState<string>('Automatisation no-code, outils IA, prospection B2B directe');
-  const [customNiche, setCustomNiche] = useState<string>('');
+  const [customNiche, setCustomNiche] = useState<string>(initialNicheTitle);
 
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [blueprint, setBlueprint] = useState<AIExecutionBlueprint | null>(null);
+  const [displayedMeta, setDisplayedMeta] = useState<{
+    sectorId: SectorCategory;
+    sectorName: string;
+    niche: string;
+    createdAt?: string;
+    isArchived?: boolean;
+  } | null>(null);
   const [savedBlueprints, setSavedBlueprints] = useState<SavedBlueprintRecord[]>([]);
   const [activeRecordId, setActiveRecordId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [copied, setCopied] = useState<boolean>(false);
   const [savedSuccess, setSavedSuccess] = useState<boolean>(false);
+  const initialNonceRef = React.useRef<number>(initialNonce);
+  initialNonceRef.current = initialNonce;
+
+  React.useEffect(() => {
+    setSelectedSectorId(initialSectorId);
+    if (initialTargetRevenue) setTargetRevenue(initialTargetRevenue);
+    if (initialNonce > 0 || initialNicheTitle) {
+      setCustomNiche(initialNicheTitle);
+      setBlueprint(null);
+      setActiveRecordId(null);
+      setDisplayedMeta(null);
+      setError(null);
+    }
+  }, [initialSectorId, initialTargetRevenue, initialNicheTitle, initialNonce]);
 
   const currentSector = ECONOMIC_SECTORS.find((s) => s.id === selectedSectorId) || ECONOMIC_SECTORS[0];
 
@@ -58,25 +88,55 @@ export const BlueprintView: React.FC<BlueprintViewProps> = ({
     setSelectedSectorId(record.sectorId || 'ai_deeptech');
     setCustomNiche(record.niche || '');
     setTargetRevenue(record.targetRevenue || initialTargetRevenue);
-    setCapitalBudget(record.capitalBudget || '0€ à 1 500€ (Amorçage Lean)');
+    setCapitalBudget(record.capitalBudget || '0€ (Bootstrap total sans capital)');
     setBusinessModel(record.businessModel || 'SaaS B2B & Abonnements Récurrents');
     setUserSkills(record.userSkills || '');
     setBlueprint(record.blueprint);
+    setDisplayedMeta({
+      sectorId: record.sectorId || 'ai_deeptech',
+      sectorName: record.sectorName || ECONOMIC_SECTORS[0].name,
+      niche: record.niche || '',
+      createdAt: record.createdAt,
+      isArchived: true,
+    });
     setError(null);
+  };
+
+  const handleResetToBlank = () => {
+    setActiveRecordId(null);
+    setBlueprint(null);
+    setDisplayedMeta(null);
+    setError(null);
+    setSavedSuccess(false);
   };
 
   React.useEffect(() => {
     fetch('/api/blueprints')
-      .then((res) => (res.ok ? res.json() : null))
+      .then((res) => (res.ok ? parseJsonResponse(res) : null))
       .then((data) => {
         if (Array.isArray(data?.blueprints) && data.blueprints.length > 0) {
           setSavedBlueprints(data.blueprints);
-          setBlueprint((prev) => {
-            if (prev) return prev;
-            const first = data.blueprints[0] as SavedBlueprintRecord;
-            setActiveRecordId(first.id);
-            return first.blueprint;
-          });
+          if (initialNonceRef.current === 0) {
+            setBlueprint((prev) => {
+              if (prev) return prev;
+              const first = data.blueprints[0] as SavedBlueprintRecord;
+              setActiveRecordId(first.id);
+              setSelectedSectorId(first.sectorId || 'ai_deeptech');
+              setCustomNiche(first.niche || '');
+              if (first.targetRevenue) setTargetRevenue(first.targetRevenue);
+              if (first.capitalBudget) setCapitalBudget(first.capitalBudget);
+              if (first.businessModel) setBusinessModel(first.businessModel);
+              if (first.userSkills) setUserSkills(first.userSkills);
+              setDisplayedMeta({
+                sectorId: first.sectorId || 'ai_deeptech',
+                sectorName: first.sectorName || ECONOMIC_SECTORS[0].name,
+                niche: first.niche || '',
+                createdAt: first.createdAt,
+                isArchived: true,
+              });
+              return first.blueprint;
+            });
+          }
         }
       })
       .catch(() => {});
@@ -94,17 +154,22 @@ export const BlueprintView: React.FC<BlueprintViewProps> = ({
 
   const handleDeleteSaved = async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
+    if (confirmDeleteId !== id) {
+      setConfirmDeleteId(id);
+      return;
+    }
+    setConfirmDeleteId(null);
     try {
       const res = await fetch(`/api/blueprints/${id}`, { method: 'DELETE' });
-      const data = await res.json();
-      if (res.ok && Array.isArray(data?.blueprints)) {
+      const data = await parseJsonResponse(res);
+      if (!res.ok) throw new Error(data?.error || `Erreur serveur HTTP ${res.status}`);
+      if (Array.isArray(data?.blueprints)) {
         setSavedBlueprints(data.blueprints);
         if (activeRecordId === id) {
           if (data.blueprints.length > 0) {
             loadBlueprintRecord(data.blueprints[0]);
           } else {
-            setActiveRecordId(null);
-            setBlueprint(null);
+            handleResetToBlank();
           }
         }
       }
@@ -115,9 +180,13 @@ export const BlueprintView: React.FC<BlueprintViewProps> = ({
 
   const handleGenerate = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    const resolvedNiche = customNiche.trim() ? customNiche.trim() : currentSector.niches[0]?.title || currentSector.name;
     setLoading(true);
     setError(null);
     setSavedSuccess(false);
+    setBlueprint(null);
+    setActiveRecordId(null);
+    setDisplayedMeta(null);
 
     try {
       const response = await fetch('/api/blueprint/generate', {
@@ -126,7 +195,7 @@ export const BlueprintView: React.FC<BlueprintViewProps> = ({
         body: JSON.stringify({
           sectorId: selectedSectorId,
           sectorName: currentSector.name,
-          niche: customNiche.trim() ? customNiche : currentSector.niches[0]?.title,
+          niche: resolvedNiche,
           targetRevenue,
           capitalBudget,
           userSkills,
@@ -134,13 +203,20 @@ export const BlueprintView: React.FC<BlueprintViewProps> = ({
         }),
       });
 
-      const data = await response.json();
+      const data = await parseJsonResponse(response);
 
       if (!response.ok || !data.success) {
         throw new Error(data.error || 'Impossible de générer le plan stratégique.');
       }
 
       setBlueprint(data.blueprint);
+      setDisplayedMeta({
+        sectorId: selectedSectorId,
+        sectorName: currentSector.name,
+        niche: resolvedNiche,
+        createdAt: data.record?.createdAt || new Date().toISOString(),
+        isArchived: false,
+      });
       if (data.record) {
         setActiveRecordId(data.record.id);
         setSavedBlueprints((prev) => [data.record, ...prev.filter((b) => b.id !== data.record.id)]);
@@ -153,16 +229,20 @@ export const BlueprintView: React.FC<BlueprintViewProps> = ({
     }
   };
 
-  const handleCopy = () => {
+  const handleCopy = async () => {
     if (!blueprint) return;
-    const text = `=== PLAN STRATÉGIQUE MULTI-SECTEUR : ${currentSector.name} ===\n\n` +
+    const planTitle = displayedMeta?.niche || customNiche || currentSector.niches[0]?.title || currentSector.name;
+    const planSector = displayedMeta?.sectorName || currentSector.name;
+    const text = `=== PLAN STRATÉGIQUE (${planSector}) : ${planTitle} ===\n\n` +
       `RÉSUMÉ EXÉCUTIF :\n${blueprint.executiveSummary}\n\n` +
       `MÉCANIQUE DE REVENUS :\n- Modèle : ${blueprint.revenueMechanics.pricingModel}\n- Marge brute : ${blueprint.revenueMechanics.expectedGrossMargin}\n- Ticket cible : ${blueprint.revenueMechanics.targetTicket}\n- Scalabilité : ${blueprint.revenueMechanics.scalabilityGrade}\n\n` +
       `FEUILLE DE ROUTE 30-60-90 JOURS :\n- J+30 : ${blueprint.roadmap30_60_90.day30}\n- J+60 : ${blueprint.roadmap30_60_90.day60}\n- J+90 : ${blueprint.roadmap30_60_90.day90}\n\n` +
       `DÉFENSE & MOAT :\n${blueprint.keyRisksAndMoat.defenseMoat}`;
-    navigator.clipboard.writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    const ok = await safeCopyToClipboard(text);
+    if (ok) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    }
   };
 
   return (
@@ -232,6 +312,14 @@ export const BlueprintView: React.FC<BlueprintViewProps> = ({
                 onChange={(e) => setTargetRevenue(e.target.value)}
                 className="w-full bg-[#F6F4EF] dark:bg-[#0D1017] border border-stone-200 dark:border-white/[0.08] text-stone-900 dark:text-stone-100 text-xs rounded-xl px-3 py-2.5 focus:outline-none focus:bg-white dark:focus:bg-[#161A24] focus:border-blue-600 dark:focus:border-blue-500 cursor-pointer"
               >
+                {![
+                  '5 000 € / mois',
+                  '15 000 € / mois',
+                  '50 000 € / mois',
+                  '100 000 €+ / mois',
+                ].includes(targetRevenue) && targetRevenue && (
+                  <option value={targetRevenue}>{targetRevenue} (Issu du simulateur)</option>
+                )}
                 <option value="5 000 € / mois">5 000 € / mois (Premier palier)</option>
                 <option value="15 000 € / mois">15 000 € / mois (Rentabilité consolidée)</option>
                 <option value="50 000 € / mois">50 000 € / mois (Échelle et équipe lean)</option>
@@ -264,6 +352,13 @@ export const BlueprintView: React.FC<BlueprintViewProps> = ({
                 onChange={(e) => setCapitalBudget(e.target.value)}
                 className="w-full bg-[#F6F4EF] dark:bg-[#0D1017] border border-stone-200 dark:border-white/[0.08] text-stone-900 dark:text-stone-100 text-xs rounded-xl px-3 py-2.5 focus:outline-none focus:bg-white dark:focus:bg-[#161A24] focus:border-blue-600 dark:focus:border-blue-500 cursor-pointer"
               >
+                {![
+                  '0€ (Bootstrap total sans capital)',
+                  '1 000€ à 3 000€',
+                  '5 000€ à 15 000€',
+                ].includes(capitalBudget) && capitalBudget && (
+                  <option value={capitalBudget}>{capitalBudget}</option>
+                )}
                 <option value="0€ (Bootstrap total sans capital)">0 € (Bootstrap total / No-code)</option>
                 <option value="1 000€ à 3 000€">1 000 € à 3 000 € (Outils pros & cold outbound)</option>
                 <option value="5 000€ à 15 000€">5 000 € à 15 000 € (Amorçage accéléré)</option>
@@ -373,10 +468,15 @@ export const BlueprintView: React.FC<BlueprintViewProps> = ({
                     <button
                       type="button"
                       onClick={(e) => handleDeleteSaved(rec.id, e)}
-                      className="p-1 text-stone-400 dark:text-stone-500 hover:text-rose-700 dark:hover:text-rose-400 shrink-0 cursor-pointer"
-                      title="Supprimer ce plan"
+                      onBlur={() => setConfirmDeleteId((curr) => (curr === rec.id ? null : curr))}
+                      className={`px-1.5 py-1 rounded-lg text-[10px] font-medium shrink-0 cursor-pointer transition-colors ${
+                        confirmDeleteId === rec.id
+                          ? 'bg-rose-600 text-white'
+                          : 'text-stone-400 dark:text-stone-500 hover:text-rose-700 dark:hover:text-rose-400'
+                      }`}
+                      title={confirmDeleteId === rec.id ? 'Cliquer pour confirmer la suppression' : 'Supprimer ce plan'}
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      {confirmDeleteId === rec.id ? 'Confirmer' : <Trash2 className="w-3.5 h-3.5" />}
                     </button>
                   </div>
                 ))}
@@ -426,14 +526,33 @@ export const BlueprintView: React.FC<BlueprintViewProps> = ({
 
           {blueprint && !loading && (
             <div className="bg-white dark:bg-[#141720] border border-stone-200/90 dark:border-white/[0.08] rounded-2xl shadow-[0_1px_3px_rgba(28,25,23,0.04)] dark:shadow-[0_2px_10px_rgba(0,0,0,0.3)] divide-y divide-stone-200/80 dark:divide-white/[0.07]">
+              {displayedMeta?.isArchived && (
+                <div className="px-6 py-2.5 bg-amber-50/80 dark:bg-amber-950/25 flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-amber-900 dark:text-amber-200 print:hidden">
+                  <span>
+                    Plan sauvegardé dans votre historique
+                    {displayedMeta.createdAt
+                      ? ` le ${new Date(displayedMeta.createdAt).toLocaleDateString('fr-FR')}`
+                      : ''}
+                    . Modifiez les paramètres à gauche et cliquez sur « Compiler » pour en générer un nouveau.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleResetToBlank}
+                    className="cursor-pointer font-semibold underline hover:text-amber-950 dark:hover:text-amber-100 shrink-0"
+                  >
+                    Nouveau plan vierge
+                  </button>
+                </div>
+              )}
+
               {/* Dossier Header and Controls */}
               <div className="p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div>
                   <div className="text-xs text-blue-700 dark:text-blue-400 font-medium">
-                    Plan d'Exécution Stratégique · {currentSector.name}
+                    Plan d'Exécution Stratégique · {displayedMeta?.sectorName || currentSector.name}
                   </div>
                   <h2 className="font-display text-xl font-semibold text-stone-900 dark:text-stone-100 tracking-tight mt-0.5">
-                    {customNiche || currentSector.niches[0]?.title}
+                    {displayedMeta?.niche || customNiche || currentSector.niches[0]?.title}
                   </h2>
                 </div>
 
@@ -456,12 +575,31 @@ export const BlueprintView: React.FC<BlueprintViewProps> = ({
                     <span>{copied ? 'Copié !' : 'Copier'}</span>
                   </button>
 
+                  {onFindProspects && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onFindProspects(
+                          displayedMeta?.niche || customNiche || currentSector.niches[0]?.title || currentSector.name,
+                          blueprint.executiveSummary
+                        )
+                      }
+                      className="cursor-pointer px-3 py-2 text-xs font-medium text-stone-700 dark:text-stone-200 bg-[#F6F4EF] dark:bg-[#0D1017] hover:bg-[#EAE5DC] dark:hover:bg-white/[0.08] border border-stone-200 dark:border-white/[0.08] rounded-xl transition-colors flex items-center gap-1.5 whitespace-nowrap"
+                      title="Rechercher de vraies entreprises intéressées par cette offre"
+                    >
+                      <Users className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
+                      <span>Clients réels</span>
+                    </button>
+                  )}
+
                   <button
                     onClick={() => {
+                      const targetSector =
+                        ECONOMIC_SECTORS.find((s) => s.id === displayedMeta?.sectorId) || currentSector;
                       onSaveToPipeline(
                         blueprint,
-                        currentSector,
-                        customNiche || currentSector.niches[0]?.title || 'Projet Spécial'
+                        targetSector,
+                        displayedMeta?.niche || customNiche || currentSector.niches[0]?.title || 'Projet Spécial'
                       );
                       setSavedSuccess(true);
                       setTimeout(() => setSavedSuccess(false), 3000);

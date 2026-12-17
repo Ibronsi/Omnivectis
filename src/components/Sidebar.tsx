@@ -14,11 +14,13 @@ import {
   Compass,
   ArrowLeftRight,
   Rocket,
+  Users,
 } from 'lucide-react';
-import { CountryCode, UsageCounterStats, ValidationItem } from '../types/market';
+import { CountryCode, RealProspect, UsageCounterStats, ValidationItem } from '../types/market';
 import { ActiveTab } from './Header';
 import { UsageInspectorModal } from './UsageInspectorModal';
 import { subscribeLiveEvent } from '../utils/liveStream';
+import { parseJsonResponse } from '../utils/api';
 
 interface SidebarProps {
   activeTab: ActiveTab;
@@ -51,22 +53,34 @@ export const Sidebar: React.FC<SidebarProps> = ({
 }) => {
   const [usageStats, setUsageStats] = useState<UsageCounterStats | null>(null);
   const [pendingValidationCount, setPendingValidationCount] = useState<number>(0);
+  const [pendingProspectsCount, setPendingProspectsCount] = useState<number>(0);
   const [isUsageModalOpen, setIsUsageModalOpen] = useState<boolean>(false);
 
   useEffect(() => {
     fetch('/api/usage')
-      .then((res) => (res.ok ? res.json() : null))
+      .then((res) => (res.ok ? parseJsonResponse(res) : null))
       .then((data) => {
         if (data?.stats) setUsageStats(data.stats);
       })
       .catch(() => {});
 
     fetch('/api/validation')
-      .then((res) => (res.ok ? res.json() : null))
+      .then((res) => (res.ok ? parseJsonResponse(res) : null))
       .then((data) => {
         if (Array.isArray(data?.items)) {
           setPendingValidationCount(
             data.items.filter((i: ValidationItem) => i.status === 'en_attente').length
+          );
+        }
+      })
+      .catch(() => {});
+
+    fetch('/api/prospects')
+      .then((res) => (res.ok ? parseJsonResponse(res) : null))
+      .then((data) => {
+        if (Array.isArray(data?.prospects)) {
+          setPendingProspectsCount(
+            data.prospects.filter((p: RealProspect) => p.status === 'a_contacter').length
           );
         }
       })
@@ -84,9 +98,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
         );
       }
     });
+    const unsubWorkspace = subscribeLiveEvent<{ kind?: string; prospects?: RealProspect[] }>(
+      'workspace_updated',
+      (payload) => {
+        if (payload?.kind === 'prospects' && Array.isArray(payload.prospects)) {
+          setPendingProspectsCount(
+            payload.prospects.filter((p) => p.status === 'a_contacter').length
+          );
+        }
+      }
+    );
     return () => {
       unsubUsage();
       unsubVal();
+      unsubWorkspace();
     };
   }, []);
 
@@ -139,6 +164,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
     {
       label: 'Exécution & Contrôle',
       items: [
+        {
+          id: 'prospects',
+          label: 'Clients & Prospects',
+          icon: <Users className="w-4 h-4 shrink-0" />,
+          trailing: pendingProspectsCount > 0 ? pendingProspectsCount : undefined,
+        },
         {
           id: 'validation',
           label: 'À Valider & Journal',

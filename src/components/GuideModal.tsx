@@ -15,6 +15,7 @@ import {
   LayoutDashboard,
   CheckCircle2,
   ArrowRight,
+  Users,
 } from 'lucide-react';
 import { ActiveTab } from './Header';
 
@@ -32,6 +33,15 @@ interface ModuleGuideItem {
 }
 
 export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose, onNavigateTab }) => {
+  React.useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   const workflowSteps = [
@@ -43,9 +53,9 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose, onNavig
     },
     {
       step: '02',
-      title: 'Générer l’opportunité & le dossier',
-      desc: 'Transformez les signaux en opportunités sourcées, puis générez un dossier numérique ou physique prêt à exécuter.',
-      tab: 'opportunities' as ActiveTab,
+      title: 'Générer l’opportunité & trouver de vrais clients',
+      desc: 'Transformez les signaux en opportunités sourcées, puis recherchez de vraies entreprises à contacter dans Clients & Prospects.',
+      tab: 'prospects' as ActiveTab,
     },
     {
       step: '03',
@@ -105,6 +115,12 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose, onNavig
       icon: <Rocket className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />,
     },
     {
+      id: 'prospects',
+      title: 'Clients & Prospects',
+      summary: 'Recherche via Google Search d’entreprises réelles ayant un besoin ou appel d’offres, avec sources et pitch.',
+      icon: <Users className="w-4 h-4 text-blue-700 dark:text-blue-400" />,
+    },
+    {
       id: 'validation',
       title: 'À Valider & Journal',
       summary: 'File d’approbation humaine, envoi réel (e-mail/WhatsApp/webhook) et journal d’audit.',
@@ -143,6 +159,9 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose, onNavig
       role="dialog"
       aria-modal="true"
       aria-labelledby="guide-modal-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <div className="w-full max-w-4xl max-h-[90vh] flex flex-col rounded-2xl bg-[#F8F7F4] dark:bg-[#141720] border border-stone-200 dark:border-white/[0.1] shadow-2xl overflow-hidden">
         {/* Header */}

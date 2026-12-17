@@ -24,6 +24,7 @@ import {
   ShieldCheck,
   Globe,
   Rocket,
+  Share2,
 } from 'lucide-react';
 import {
   EconomicSector,
@@ -40,8 +41,11 @@ import {
   subscribeLiveEvent,
   subscribeSseStatus,
 } from '../utils/liveStream';
+import { SocialPostModal, SocialPostSource } from './SocialPostModal';
+import { parseJsonResponse, isSafeExternalUrl } from '../utils/api';
 
 interface RadarViewProps {
+  countryCode?: CountryCode;
   onSelectSector: (sector: EconomicSector, niche?: OpportunityNiche) => void;
   onOpenSimulatorWithSectors: (sectorIds: string[]) => void;
   onTriggerBlueprintForSignal?: (sectorId: SectorCategory, headline: string) => void;
@@ -49,6 +53,7 @@ interface RadarViewProps {
 }
 
 export const RadarView: React.FC<RadarViewProps> = ({
+  countryCode = 'NER',
   onSelectSector,
   onOpenSimulatorWithSectors,
   onTriggerBlueprintForSignal,
@@ -69,6 +74,7 @@ export const RadarView: React.FC<RadarViewProps> = ({
   const [countryFilter, setCountryFilter] = useState<'all' | CountryCode>('all');
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [lastSyncTime, setLastSyncTime] = useState<string>('—');
+  const [socialModalSource, setSocialModalSource] = useState<SocialPostSource | null>(null);
 
   const applyPayload = (data: Partial<SignalsSnapshotPayload>) => {
     if (Array.isArray(data?.signals)) {
@@ -82,22 +88,29 @@ export const RadarView: React.FC<RadarViewProps> = ({
     }
   };
 
+  const fetchSeqRef = React.useRef<number>(0);
+
   const fetchLiveSignals = async (forceRefresh = false) => {
+    const seq = ++fetchSeqRef.current;
     setRefreshing(true);
     setFetchError(null);
     try {
       const endpoint = forceRefresh ? '/api/signals/refresh' : '/api/signals/live';
       const method = forceRefresh ? 'POST' : 'GET';
       const res = await fetch(endpoint, { method });
-      const data = await res.json();
+      const data = await parseJsonResponse(res);
+      if (seq !== fetchSeqRef.current) return;
       if (!res.ok) {
         throw new Error(data?.error || `Erreur serveur HTTP ${res.status}`);
       }
       applyPayload(data);
     } catch (e: any) {
+      if (seq !== fetchSeqRef.current) return;
       setFetchError(e?.message || 'Impossible de collecter les signaux en direct.');
     } finally {
-      setRefreshing(false);
+      if (seq === fetchSeqRef.current) {
+        setRefreshing(false);
+      }
     }
   };
 
@@ -122,6 +135,7 @@ export const RadarView: React.FC<RadarViewProps> = ({
     });
 
     return () => {
+      fetchSeqRef.current += 1;
       unsubSnap();
       unsubUpd();
       unsubStatus();
@@ -663,7 +677,7 @@ export const RadarView: React.FC<RadarViewProps> = ({
                         </span>
                       </span>
 
-                      {signal.sourceUrl && (
+                      {isSafeExternalUrl(signal.sourceUrl) && (
                         <>
                           <span aria-hidden="true" className="text-stone-300 dark:text-stone-600">·</span>
                           <a
@@ -717,6 +731,15 @@ export const RadarView: React.FC<RadarViewProps> = ({
 
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
                       <button
+                        type="button"
+                        onClick={() => setSocialModalSource({ kind: 'signal', signal })}
+                        className="cursor-pointer px-3 py-1.5 text-xs font-medium text-stone-700 dark:text-stone-200 bg-[#F6F4EF] dark:bg-white/[0.06] hover:bg-stone-200/70 dark:hover:bg-white/[0.1] border border-stone-200 dark:border-white/[0.1] rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap"
+                      >
+                        <Share2 className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
+                        <span>Post FB / Web</span>
+                      </button>
+
+                      <button
                         onClick={() => onOpenSimulatorWithSectors([signal.sectorId])}
                         className="cursor-pointer px-3 py-1.5 text-xs font-medium text-stone-700 dark:text-stone-200 bg-[#F6F4EF] dark:bg-white/[0.06] hover:bg-stone-200/70 dark:hover:bg-white/[0.1] border border-stone-200 dark:border-white/[0.1] rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap"
                       >
@@ -753,6 +776,12 @@ export const RadarView: React.FC<RadarViewProps> = ({
           </div>
         </div>
       )}
+
+      <SocialPostModal
+        source={socialModalSource}
+        countryCode={countryFilter === 'all' ? countryCode : countryFilter}
+        onClose={() => setSocialModalSource(null)}
+      />
     </div>
   );
 };

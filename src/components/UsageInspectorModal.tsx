@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { UsageCounterStats } from '../types/market';
 import { subscribeLiveEvent } from '../utils/liveStream';
+import { parseJsonResponse } from '../utils/api';
 
 interface UsageInspectorModalProps {
   isOpen: boolean;
@@ -29,7 +30,7 @@ export const UsageInspectorModal: React.FC<UsageInspectorModalProps> = ({ isOpen
     setErrorMsg(null);
     try {
       const res = await fetch('/api/usage');
-      const data = await res.json();
+      const data = await parseJsonResponse(res);
       if (!res.ok) {
         throw new Error(data?.error || `Erreur serveur HTTP ${res.status}`);
       }
@@ -51,13 +52,27 @@ export const UsageInspectorModal: React.FC<UsageInspectorModalProps> = ({ isOpen
         setStats(payload.stats);
       }
     });
-    return () => unsub();
-  }, [isOpen]);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      unsub();
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-900/45 dark:bg-black/75 backdrop-blur-sm">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-900/45 dark:bg-black/75 backdrop-blur-sm"
+      role="dialog"
+      aria-modal="true"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div className="bg-white dark:bg-[#141720] border border-stone-200 dark:border-white/[0.1] rounded-2xl max-w-xl w-full p-6 sm:p-7 space-y-6 shadow-xl relative text-stone-900 dark:text-stone-100">
         {/* Close Button */}
         <button

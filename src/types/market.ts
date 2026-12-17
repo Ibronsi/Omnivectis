@@ -79,6 +79,7 @@ export interface SimulationInputs {
   churnRatePercent?: number;
   customerAcquisitionCost?: number;
   variableCostsPercent?: number;
+  localTaxRate?: number;
 }
 
 export interface SimulationResult {
@@ -376,6 +377,7 @@ export interface AuditLogEntry {
     | 'message_sent'
     | 'delivery_failed'
     | 'sale_recorded'
+    | 'prospects_discovered'
     | 'hypothesis_updated'
     | 'api_error';
   actor: 'utilisateur' | 'agent_serveur' | 'gemini_api';
@@ -512,6 +514,48 @@ export interface SavedLaunchpadRecord {
   opportunityTitle: string;
   circuit: LaunchpadCircuit;
 }
+
+export type ProspectSignalType =
+  | 'appel_offres'
+  | 'recrutement'
+  | 'expansion'
+  | 'publication'
+  | 'entreprise_locale';
+
+export type ProspectStatus =
+  | 'a_contacter'
+  | 'en_validation'
+  | 'contacte'
+  | 'client_gagne'
+  | 'ignore';
+
+export interface GroundingSourceLink {
+  title: string;
+  uri: string;
+}
+
+export interface RealProspect {
+  id: string;
+  companyName: string;
+  sectorOrActivity: string;
+  location: string;
+  countryCode: CountryCode;
+  opportunityTitle: string;
+  signalType: ProspectSignalType;
+  detectedSituation: string;
+  whyTheyNeedYou: string;
+  publicContact: string;
+  websiteUrl: string;
+  sourceTitle: string;
+  sourceUrl: string;
+  groundingSources: GroundingSourceLink[];
+  suggestedPitch: string;
+  suggestedSubject: string;
+  status: ProspectStatus;
+  notes: string;
+  createdAt: string;
+}
+
 
 
 

@@ -126,13 +126,15 @@ export function setupFetchInterceptor(): void {
   }
 }
 
+import { parseJsonResponse } from './api';
+
 export async function checkAuthStatus(): Promise<{ required: boolean; authenticated: boolean }> {
   try {
     const pwd = getStoredPassword();
     const res = await fetch('/api/auth/status', {
       headers: pwd ? { 'x-app-password': pwd } : {},
     });
-    const data = await res.json();
+    const data = await parseJsonResponse(res);
     return {
       required: Boolean(data?.required),
       authenticated: Boolean(data?.authenticated),
@@ -152,7 +154,7 @@ export async function verifyPasswordOnServer(
       body: JSON.stringify({ password }),
     });
 
-    const data = await res.json();
+    const data = await parseJsonResponse(res);
 
     if (res.ok && data?.status === 'ok') {
       setStoredPassword(password);

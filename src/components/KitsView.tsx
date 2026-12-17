@@ -31,6 +31,7 @@ import {
   CountryCode,
 } from '../types/market';
 import { GEO_PROFILES } from '../data/geoProfiles';
+import { parseJsonResponse, safeCopyToClipboard, triggerBlobDownload } from '../utils/api';
 
 interface KitsViewProps {
   countryCode: CountryCode;
@@ -43,7 +44,8 @@ export const KitsView: React.FC<KitsViewProps> = ({
   selectedOpportunity,
   onNavigateToValidationQueue,
 }) => {
-  const currentProfile = GEO_PROFILES[countryCode] || GEO_PROFILES.NER;
+  const effectiveCountryCode: CountryCode = selectedOpportunity?.countryCode || countryCode;
+  const currentProfile = GEO_PROFILES[effectiveCountryCode] || GEO_PROFILES.NER;
 
   const [digitalKit, setDigitalKit] = useState<DigitalLaunchKit | null>(null);
   const [physicalPlan, setPhysicalPlan] = useState<PhysicalExploitationPlan | null>(null);
@@ -59,6 +61,11 @@ export const KitsView: React.FC<KitsViewProps> = ({
   const [unitCost, setUnitCost] = useState<number>(0);
   const [monthlyFixedCharges, setMonthlyFixedCharges] = useState<number>(0);
   const [savingHypotheses, setSavingHypotheses] = useState<boolean>(false);
+  const [checkedAccounts, setCheckedAccounts] = useState<Record<string, boolean>>({});
+
+  const loadSeqRef = React.useRef<number>(0);
+  const activeOppIdRef = React.useRef<string | undefined>(selectedOpportunity?.id);
+  activeOppIdRef.current = selectedOpportunity?.id;
 
   // Load existing kit if opportunity is selected (clear stale state first)
   useEffect(() => {
@@ -72,16 +79,32 @@ export const KitsView: React.FC<KitsViewProps> = ({
     setQueuedNotice(null);
 
     if (selectedOpportunity) {
+      try {
+        const raw = localStorage.getItem(`omnivectis_kit_checklist_${selectedOpportunity.id}`);
+        setCheckedAccounts(raw ? JSON.parse(raw) : {});
+      } catch {
+        setCheckedAccounts({});
+      }
       loadKitForOpportunity(selectedOpportunity.id);
+    } else {
+      loadSeqRef.current += 1;
+      setLoading(false);
+      setCheckedAccounts({});
     }
+
+    return () => {
+      loadSeqRef.current += 1;
+    };
   }, [selectedOpportunity?.id]);
 
   const loadKitForOpportunity = async (oppId: string) => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setErrorMsg(null);
     try {
       const res = await fetch(`/api/kits/${oppId}`);
-      const data = await res.json();
+      const data = await parseJsonResponse(res);
+      if (seq !== loadSeqRef.current || activeOppIdRef.current !== oppId) return;
       if (!res.ok) {
         throw new Error(data?.error || `Erreur serveur HTTP ${res.status}`);
       }
@@ -93,9 +116,12 @@ export const KitsView: React.FC<KitsViewProps> = ({
         }
       }
     } catch (e: any) {
+      if (seq !== loadSeqRef.current || activeOppIdRef.current !== oppId) return;
       setErrorMsg(e?.message || 'Impossible de charger le dossier opérationnel depuis le serveur.');
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current && activeOppIdRef.current === oppId) {
+        setLoading(false);
+      }
     }
   };
 
@@ -114,19 +140,23 @@ export const KitsView: React.FC<KitsViewProps> = ({
 
   const handleGenerateDigitalKit = async () => {
     if (!selectedOpportunity) return;
+    const targetOpp = selectedOpportunity;
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setErrorMsg(null);
     setQueuedNotice(null);
+    setDigitalKit(null);
     try {
       const res = await fetch('/api/kits/generate-digital', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          opportunity: selectedOpportunity,
-          countryCode,
+          opportunity: targetOpp,
+          countryCode: targetOpp.countryCode || countryCode,
         }),
       });
-      const data = await res.json();
+      const data = await parseJsonResponse(res);
+      if (seq !== loadSeqRef.current || activeOppIdRef.current !== targetOpp.id) return;
       if (!res.ok || data?.error) {
         throw new Error(data?.error || `Erreur serveur HTTP ${res.status}`);
       }
@@ -137,27 +167,35 @@ export const KitsView: React.FC<KitsViewProps> = ({
         throw new Error('Réponse incomplète du serveur.');
       }
     } catch (e: any) {
+      if (seq !== loadSeqRef.current || activeOppIdRef.current !== targetOpp.id) return;
       setErrorMsg(e?.message || 'Erreur lors de la génération du dossier numérique.');
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current && activeOppIdRef.current === targetOpp.id) {
+        setLoading(false);
+      }
     }
   };
 
   const handleGeneratePhysicalPlan = async () => {
     if (!selectedOpportunity) return;
+    const targetOpp = selectedOpportunity;
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setErrorMsg(null);
     setQueuedNotice(null);
+    setPhysicalPlan(null);
+    setEditableHypotheses([]);
     try {
       const res = await fetch('/api/kits/generate-physical', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          opportunity: selectedOpportunity,
-          countryCode,
+          opportunity: targetOpp,
+          countryCode: targetOpp.countryCode || countryCode,
         }),
       });
-      const data = await res.json();
+      const data = await parseJsonResponse(res);
+      if (seq !== loadSeqRef.current || activeOppIdRef.current !== targetOpp.id) return;
       if (!res.ok || data?.error) {
         throw new Error(data?.error || `Erreur serveur HTTP ${res.status}`);
       }
@@ -169,9 +207,12 @@ export const KitsView: React.FC<KitsViewProps> = ({
         throw new Error('Réponse incomplète du serveur.');
       }
     } catch (e: any) {
+      if (seq !== loadSeqRef.current || activeOppIdRef.current !== targetOpp.id) return;
       setErrorMsg(e?.message || 'Erreur lors de la génération du plan physique.');
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current && activeOppIdRef.current === targetOpp.id) {
+        setLoading(false);
+      }
     }
   };
 
@@ -187,10 +228,10 @@ export const KitsView: React.FC<KitsViewProps> = ({
           targetRecipient: target || 'Prospect cible',
           contentPayload: payload,
           sourceOpportunityTitle: selectedOpportunity?.title || 'Dossier opérationnel',
-          countryCode,
+          countryCode: effectiveCountryCode,
         }),
       });
-      const data = await res.json();
+      const data = await parseJsonResponse(res);
       if (!res.ok || data?.error) {
         throw new Error(data?.error || `Erreur serveur HTTP ${res.status}`);
       }
@@ -201,21 +242,37 @@ export const KitsView: React.FC<KitsViewProps> = ({
     }
   };
 
-  const handleCopy = (text: string, key: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedKey(key);
-    setTimeout(() => setCopiedKey(null), 2000);
+  const handleCopy = async (text: string, key: string) => {
+    const ok = await safeCopyToClipboard(text);
+    if (ok) {
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(null), 2000);
+    }
   };
 
   const handleDownloadHtml = () => {
     if (!digitalKit?.htmlSalesPage) return;
-    const blob = new Blob([digitalKit.htmlSalesPage], { type: 'text/html;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `page_de_vente_${selectedOpportunity?.id || 'omnivectis'}.html`;
-    link.click();
-    URL.revokeObjectURL(url);
+    triggerBlobDownload(
+      digitalKit.htmlSalesPage,
+      `page_de_vente_${selectedOpportunity?.id || 'omnivectis'}.html`,
+      'text/html;charset=utf-8'
+    );
+  };
+
+  const handleToggleAccountChecklist = (accKey: string) => {
+    if (!selectedOpportunity) return;
+    setCheckedAccounts((prev) => {
+      const next = { ...prev, [accKey]: !prev[accKey] };
+      try {
+        localStorage.setItem(
+          `omnivectis_kit_checklist_${selectedOpportunity.id}`,
+          JSON.stringify(next)
+        );
+      } catch {
+        // ignore storage quota
+      }
+      return next;
+    });
   };
 
   // Hypotheses calculations
@@ -273,7 +330,7 @@ export const KitsView: React.FC<KitsViewProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updatedPlan),
       });
-      const data = await res.json();
+      const data = await parseJsonResponse(res);
       if (!res.ok || data?.error) {
         throw new Error(data?.error || `Erreur serveur HTTP ${res.status}`);
       }
@@ -679,19 +736,27 @@ export const KitsView: React.FC<KitsViewProps> = ({
               </div>
 
               <div className="divide-y divide-stone-200/70 dark:divide-white/[0.06]">
-                {(digitalKit.accountsChecklist || []).map((acc, i) => (
-                  <div key={i} className="py-3 flex items-start gap-3">
-                    <input
-                      type="checkbox"
-                      id={`chk-${i}`}
-                      className="mt-0.5 rounded border-stone-300 dark:border-white/[0.2] bg-white dark:bg-[#0D1017] text-blue-700 dark:text-blue-500 focus:ring-0 cursor-pointer"
-                    />
-                    <label htmlFor={`chk-${i}`} className="text-xs text-stone-700 dark:text-stone-300 cursor-pointer">
-                      <strong className="text-stone-900 dark:text-stone-100 block font-semibold">{acc.accountName}</strong>
-                      <span className="text-stone-500 dark:text-stone-400 text-[11px]">{acc.description}</span>
-                    </label>
-                  </div>
-                ))}
+                {(digitalKit.accountsChecklist || []).map((acc, i) => {
+                  const key = acc.id || `${i}-${acc.accountName}`;
+                  const isChecked = checkedAccounts[key] ?? acc.status === 'done';
+                  return (
+                    <div key={key} className="py-3 flex items-start gap-3">
+                      <input
+                        type="checkbox"
+                        id={`chk-${i}`}
+                        checked={isChecked}
+                        onChange={() => handleToggleAccountChecklist(key)}
+                        className="mt-0.5 rounded border-stone-300 dark:border-white/[0.2] bg-white dark:bg-[#0D1017] text-blue-700 dark:text-blue-500 focus:ring-0 cursor-pointer"
+                      />
+                      <label htmlFor={`chk-${i}`} className="text-xs text-stone-700 dark:text-stone-300 cursor-pointer">
+                        <strong className={`text-stone-900 dark:text-stone-100 block font-semibold ${isChecked ? 'line-through opacity-60' : ''}`}>
+                          {acc.accountName}
+                        </strong>
+                        <span className="text-stone-500 dark:text-stone-400 text-[11px]">{acc.description}</span>
+                      </label>
+                    </div>
+                  );
+                })}
               </div>
             </div>
 

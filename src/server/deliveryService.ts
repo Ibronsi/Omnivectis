@@ -1,4 +1,73 @@
 import nodemailer from 'nodemailer';
+import dns from 'node:dns/promises';
+import net from 'node:net';
+
+function isPrivateOrReservedIp(ip: string): boolean {
+  const clean = ip.replace(/^\[|\]$/g, '').toLowerCase();
+  if (net.isIPv4(clean)) {
+    const parts = clean.split('.').map(Number);
+    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true; // Link-local / Cloud metadata
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+    if (a >= 224) return true; // Multicast / reserved
+    return false;
+  }
+  if (net.isIPv6(clean)) {
+    if (clean === '::' || clean === '::1') return true;
+    if (clean.startsWith('fe80:') || clean.startsWith('fc') || clean.startsWith('fd')) return true;
+    if (clean.startsWith('::ffff:')) {
+      return isPrivateOrReservedIp(clean.slice(7));
+    }
+    return false;
+  }
+  return true;
+}
+
+export async function validateOutboundWebhookUrl(rawUrl: string): Promise<{ valid: boolean; error?: string }> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return { valid: false, error: 'URL de webhook invalide.' };
+  }
+
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    return { valid: false, error: 'Le webhook doit utiliser le protocole HTTP ou HTTPS.' };
+  }
+
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (
+    !host ||
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal')
+  ) {
+    return { valid: false, error: 'Hôte webhook local ou interne interdit.' };
+  }
+
+  if (net.isIP(host)) {
+    if (isPrivateOrReservedIp(host)) {
+      return { valid: false, error: 'Adresse IP webhook privée ou réservée interdite.' };
+    }
+    return { valid: true };
+  }
+
+  try {
+    const records = await dns.lookup(host, { all: true });
+    if (!records.length || records.some((r) => isPrivateOrReservedIp(r.address))) {
+      return { valid: false, error: 'Le domaine webhook résout vers une adresse IP privée ou réservée.' };
+    }
+  } catch {
+    return { valid: false, error: 'Impossible de résoudre le nom de domaine du webhook.' };
+  }
+
+  return { valid: true };
+}
 
 export type DeliveryChannel = 'email' | 'whatsapp' | 'webhook';
 
@@ -231,6 +300,16 @@ async function sendViaWebhook(
   const webhookUrl = process.env.OUTBOUND_WEBHOOK_URL?.trim() || '';
   const webhookSecret = process.env.OUTBOUND_WEBHOOK_SECRET?.trim() || '';
 
+  const urlCheck = await validateOutboundWebhookUrl(webhookUrl);
+  if (!urlCheck.valid) {
+    return {
+      success: false,
+      channel: 'webhook',
+      provider: 'outbound_webhook',
+      error: urlCheck.error || 'URL de webhook bloquée par sécurité.',
+    };
+  }
+
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   };
@@ -248,6 +327,7 @@ async function sendViaWebhook(
       sentAt: new Date().toISOString(),
       ...metadata,
     }),
+    redirect: 'error',
     signal: AbortSignal.timeout(15000),
   });
 

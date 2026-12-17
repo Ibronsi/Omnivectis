@@ -12,11 +12,12 @@ import { BlueprintView } from './components/BlueprintView';
 import { LaunchpadView } from './components/LaunchpadView';
 import { ArbitrageView } from './components/ArbitrageView';
 import { PipelineView } from './components/PipelineView';
+import { ProspectsView } from './components/ProspectsView';
 import type { User } from 'firebase/auth';
 import { SectorDetailModal } from './components/SectorDetailModal';
 import { PasswordGateModal } from './components/PasswordGateModal';
 import { checkAuthStatus, clearStoredPassword } from './utils/auth';
-import { signOutGoogle, subscribeFirebaseAuth } from './lib/firebase';
+import { isGoogleSignInInFlight, signOutGoogle, subscribeFirebaseAuth } from './lib/firebase';
 import {
   restartLiveStream,
   stopLiveStream,
@@ -34,7 +35,10 @@ import {
   SignalsSnapshotPayload,
 } from './types/market';
 import { ECONOMIC_SECTORS } from './data/sectorsData';
+import { GEO_PROFILES } from './data/geoProfiles';
+import { convertCurrency } from './utils/currency';
 import { calculateSimulation } from './utils/simulatorEngine';
+import { parseJsonResponse } from './utils/api';
 
 const STORAGE_KEY = 'omnivectis_pipeline_v1';
 
@@ -84,7 +88,7 @@ export default function App() {
       stopLiveStream();
       if (detail?.code === 'APP_PASSWORD_REQUIRED') {
         setIsPasswordVerified(false);
-      } else {
+      } else if (!isGoogleSignInInFlight()) {
         signOutGoogle().catch(() => {});
         setFirebaseUser(null);
         setSessionSyncedUid(null);
@@ -121,7 +125,7 @@ export default function App() {
       restartLiveStream();
 
       fetch('/api/rates/live')
-        .then((res) => (res.ok ? res.json() : null))
+        .then((res) => (res.ok ? parseJsonResponse(res) : null))
         .then((data) => {
           if (!cancelled && data?.rates) {
             setLiveRates(data.rates);
@@ -151,8 +155,14 @@ export default function App() {
   // Cross-view state transfer
   const [blueprintSectorId, setBlueprintSectorId] = useState<SectorCategory>('ai_deeptech');
   const [blueprintTargetRevenue, setBlueprintTargetRevenue] = useState<string>('15 000 € / mois');
+  const [blueprintNicheTitle, setBlueprintNicheTitle] = useState<string>('');
+  const [blueprintNonce, setBlueprintNonce] = useState<number>(0);
   const [launchpadSectorId, setLaunchpadSectorId] = useState<SectorCategory>('ai_deeptech');
   const [launchpadTitle, setLaunchpadTitle] = useState<string>('Agents IA Spécialisés Conformité & Due Diligence B2B');
+  const [launchpadNonce, setLaunchpadNonce] = useState<number>(0);
+  const [prospectOfferTitle, setProspectOfferTitle] = useState<string>('');
+  const [prospectOfferDesc, setProspectOfferDesc] = useState<string>('');
+  const [prospectOfferNonce, setProspectOfferNonce] = useState<number>(0);
   const [simulatorSectors, setSimulatorSectors] = useState<SectorCategory[]>([
     'ai_deeptech',
     'b2b_services',
@@ -183,6 +193,7 @@ export default function App() {
     return [];
   });
   const [pipelineHydrated, setPipelineHydrated] = useState<boolean>(false);
+  const [pipelineSyncError, setPipelineSyncError] = useState<string | null>(null);
   const skipNextPipelineSyncRef = useRef<boolean>(false);
 
   // Fetch persistent pipeline from server once authenticated and session synced
@@ -197,7 +208,7 @@ export default function App() {
     fetch('/api/pipeline')
       .then(async (res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return res.json();
+        return parseJsonResponse(res);
       })
       .then((data) => {
         if (cancelled) return;
@@ -205,6 +216,7 @@ export default function App() {
           skipNextPipelineSyncRef.current = true;
           setPipelineItems(data.items);
           setPipelineHydrated(true);
+          setPipelineSyncError(null);
         }
       })
       .catch((err) => {
@@ -246,7 +258,17 @@ export default function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ items: pipelineItems }),
-      }).catch(() => {});
+      })
+        .then((res) => {
+          if (!res.ok) {
+            setPipelineSyncError('La sauvegarde distante du pipeline a échoué ; vos modifications restent en cache local.');
+          } else {
+            setPipelineSyncError(null);
+          }
+        })
+        .catch(() => {
+          setPipelineSyncError('Connexion serveur interrompue lors de la sauvegarde du pipeline.');
+        });
     } catch (e) {
       console.error(e);
     }
@@ -263,9 +285,13 @@ export default function App() {
     setActiveTab('simulator');
   };
 
+  const activeProfile = GEO_PROFILES[countryCode] || GEO_PROFILES.NER;
+
   const handleSelectForBlueprint = (sector: EconomicSector, niche: OpportunityNiche) => {
     setBlueprintSectorId(sector.id);
+    setBlueprintNicheTitle(niche.title);
     setBlueprintTargetRevenue('20 000 € / mois');
+    setBlueprintNonce((n) => n + 1);
     setSelectedSectorForModal(null);
     setActiveTab('blueprint');
   };
@@ -277,8 +303,10 @@ export default function App() {
       sectorId: sector.id,
       sectorName: sector.name,
       stage: 'discovery',
-      targetMrr: 10000,
+      targetMrr: Math.round(convertCurrency(10000, 'EUR', activeProfile.currency, liveRates)),
       currentMrr: 0,
+      countryCode,
+      currency: activeProfile.currency,
       notes: `${niche.tagline} · Ticket moyen : ${niche.typicalTicket}`,
       addedAt: new Date().toLocaleDateString('fr-FR'),
       checklists: [
@@ -303,8 +331,10 @@ export default function App() {
       sectorId: sector.id,
       sectorName: sector.name,
       stage: 'validation',
-      targetMrr: 15000,
+      targetMrr: Math.round(convertCurrency(15000, 'EUR', activeProfile.currency, liveRates)),
       currentMrr: 0,
+      countryCode,
+      currency: activeProfile.currency,
       notes: blueprint.executiveSummary.slice(0, 140) + '...',
       addedAt: new Date().toLocaleDateString('fr-FR'),
       checklists: [
@@ -318,13 +348,17 @@ export default function App() {
 
   const handleTriggerBlueprintFromSimulator = (sectorId: SectorCategory, targetRevenue: string) => {
     setBlueprintSectorId(sectorId);
+    setBlueprintNicheTitle('');
     setBlueprintTargetRevenue(targetRevenue);
+    setBlueprintNonce((n) => n + 1);
     setActiveTab('blueprint');
   };
 
   const handleOpenBlueprintForArbitrage = (sectorId: SectorCategory, customTitle: string) => {
     setBlueprintSectorId(sectorId);
+    setBlueprintNicheTitle(customTitle);
     setBlueprintTargetRevenue('25 000 € / mois');
+    setBlueprintNonce((n) => n + 1);
     setActiveTab('blueprint');
   };
 
@@ -385,6 +419,18 @@ export default function App() {
           </div>
         ) : (
           <>
+        {pipelineSyncError && (
+          <div className="mb-6 p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-500/30 text-amber-900 dark:text-amber-200 text-xs flex items-center justify-between gap-3">
+            <span>{pipelineSyncError}</span>
+            <button
+              type="button"
+              onClick={() => setPipelineSyncError(null)}
+              className="cursor-pointer font-semibold underline shrink-0"
+            >
+              Masquer
+            </button>
+          </div>
+        )}
         {activeTab === 'opportunities' && (
           <OpportunitiesView
             countryCode={countryCode}
@@ -396,6 +442,12 @@ export default function App() {
               setSelectedOpportunityForKit(opp);
               setActiveTab('kits');
             }}
+            onFindProspects={(opp) => {
+              setProspectOfferTitle(opp.title);
+              setProspectOfferDesc(opp.description);
+              setProspectOfferNonce((n) => n + 1);
+              setActiveTab('prospects');
+            }}
             onAddToPipeline={(opp) => {
               const newItem: PipelineItem = {
                 id: `pipe-${Date.now()}`,
@@ -403,8 +455,10 @@ export default function App() {
                 sectorId: 'b2b_services',
                 sectorName: opp.type === 'numérique' ? 'Services Numériques' : 'Exploitation Physique',
                 stage: 'validation',
-                targetMrr: 10000,
+                targetMrr: Math.round(convertCurrency(10000, 'EUR', activeProfile.currency, liveRates)),
                 currentMrr: 0,
+                countryCode,
+                currency: activeProfile.currency,
                 notes: opp.description,
                 addedAt: new Date().toLocaleDateString('fr-FR'),
                 checklists: [
@@ -427,6 +481,21 @@ export default function App() {
           />
         )}
 
+        {activeTab === 'prospects' && (
+          <ProspectsView
+            countryCode={countryCode}
+            initialOfferTitle={prospectOfferTitle}
+            initialOfferDescription={prospectOfferDesc}
+            initialOfferNonce={prospectOfferNonce}
+            onNavigateTab={setActiveTab}
+            onOpenLaunchpadForOffer={(offerTitle) => {
+              setLaunchpadTitle(offerTitle);
+              setLaunchpadNonce((n) => n + 1);
+              setActiveTab('launchpad');
+            }}
+          />
+        )}
+
         {activeTab === 'validation' && (
           <ValidationQueueView countryCode={countryCode} />
         )}
@@ -442,9 +511,11 @@ export default function App() {
             countryCode={countryCode}
             liveRates={liveRates}
             onNavigateTab={setActiveTab}
-            onOpenBlueprintForSector={(sectorId) => {
+            onOpenBlueprintForSector={(sectorId, nicheTitle) => {
               setBlueprintSectorId(sectorId);
+              setBlueprintNicheTitle(nicheTitle || '');
               setBlueprintTargetRevenue('20 000 € / mois');
+              setBlueprintNonce((n) => n + 1);
               setActiveTab('blueprint');
             }}
           />
@@ -452,16 +523,20 @@ export default function App() {
 
         {activeTab === 'radar' && (
           <RadarView
+            countryCode={countryCode}
             onSelectSector={handleSelectSector}
             onOpenSimulatorWithSectors={handleOpenSimulatorWithSectors}
             onLaunchCircuitForSignal={(sectorId, headline) => {
               setLaunchpadSectorId(sectorId);
               setLaunchpadTitle(headline);
+              setLaunchpadNonce((n) => n + 1);
               setActiveTab('launchpad');
             }}
-            onTriggerBlueprintForSignal={(sectorId) => {
+            onTriggerBlueprintForSignal={(sectorId, headline) => {
               setBlueprintSectorId(sectorId);
+              setBlueprintNicheTitle(headline);
               setBlueprintTargetRevenue('20 000 € / mois');
+              setBlueprintNonce((n) => n + 1);
               setActiveTab('blueprint');
             }}
           />
@@ -480,7 +555,15 @@ export default function App() {
           <BlueprintView
             initialSectorId={blueprintSectorId}
             initialTargetRevenue={blueprintTargetRevenue}
+            initialNicheTitle={blueprintNicheTitle}
+            initialNonce={blueprintNonce}
             onSaveToPipeline={handleSaveBlueprintToPipeline}
+            onFindProspects={(title, summary) => {
+              setProspectOfferTitle(title);
+              setProspectOfferDesc(summary);
+              setProspectOfferNonce((n) => n + 1);
+              setActiveTab('prospects');
+            }}
           />
         )}
 
@@ -488,9 +571,16 @@ export default function App() {
           <LaunchpadView
             initialSectorId={launchpadSectorId}
             initialOpportunityTitle={launchpadTitle}
+            initialNonce={launchpadNonce}
             countryCode={countryCode}
             liveRates={liveRates}
             onNavigateTab={setActiveTab}
+            onFindProspects={(title, summary) => {
+              setProspectOfferTitle(title);
+              setProspectOfferDesc(summary || '');
+              setProspectOfferNonce((n) => n + 1);
+              setActiveTab('prospects');
+            }}
             onAddToPipeline={(title, sectorId, targetMrr) => {
               const secObj = ECONOMIC_SECTORS.find((s) => s.id === sectorId) || ECONOMIC_SECTORS[0];
               const newItem: PipelineItem = {
@@ -501,6 +591,8 @@ export default function App() {
                 stage: 'building',
                 targetMrr,
                 currentMrr: 0,
+                countryCode,
+                currency: activeProfile.currency,
                 notes: 'Circuit de monétisation et tunnel généré prêt à encaisser.',
                 addedAt: new Date().toLocaleDateString('fr-FR'),
                 checklists: [
@@ -527,8 +619,10 @@ export default function App() {
             onUpdateItems={setPipelineItems}
             countryCode={countryCode}
             liveRates={liveRates}
-            onNavigateToBlueprint={(sectorId) => {
+            onNavigateToBlueprint={(sectorId, title) => {
               setBlueprintSectorId(sectorId);
+              setBlueprintNicheTitle(title || '');
+              setBlueprintNonce((n) => n + 1);
               setActiveTab('blueprint');
             }}
           />
@@ -601,6 +695,7 @@ export default function App() {
         onLaunchCircuit={(sector, niche) => {
           setLaunchpadSectorId(sector.id);
           setLaunchpadTitle(niche.title);
+          setLaunchpadNonce((n) => n + 1);
           setSelectedSectorForModal(null);
           setSelectedNicheForModal(null);
           setActiveTab('launchpad');

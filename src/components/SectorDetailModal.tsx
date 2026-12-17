@@ -25,13 +25,29 @@ export const SectorDetailModal: React.FC<SectorDetailModalProps> = ({
     setActiveNicheId(selectedNiche?.id || sector?.niches[0]?.id || null);
   }, [sector?.id, selectedNiche?.id]);
 
+  React.useEffect(() => {
+    if (!sector) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [sector, onClose]);
+
   if (!sector) return null;
 
   const currentNiche =
     sector.niches.find((n) => n.id === activeNicheId) || selectedNiche || sector.niches[0];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-stone-900/45 dark:bg-black/75 backdrop-blur-sm overflow-y-auto">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-stone-900/45 dark:bg-black/75 backdrop-blur-sm overflow-y-auto"
+      role="dialog"
+      aria-modal="true"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div className="relative w-full max-w-4xl bg-white dark:bg-[#141720] border border-stone-200 dark:border-white/[0.1] rounded-2xl shadow-2xl overflow-hidden my-8 max-h-[90vh] flex flex-col text-stone-900 dark:text-stone-100">
         {/* Modal Header */}
         <div className="p-6 border-b border-stone-200/80 dark:border-white/[0.08] flex items-start justify-between gap-4 bg-[#F8F7F4] dark:bg-[#0D1017]">

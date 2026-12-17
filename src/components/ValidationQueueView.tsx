@@ -27,6 +27,7 @@ import {
   DeliveryChannelStatus,
 } from '../types/market';
 import { subscribeLiveEvent } from '../utils/liveStream';
+import { parseJsonResponse, triggerBlobDownload } from '../utils/api';
 
 interface ValidationQueueViewProps {
   countryCode: CountryCode;
@@ -87,9 +88,9 @@ export const ValidationQueueView: React.FC<ValidationQueueViewProps> = ({ countr
         fetch('/api/audit'),
         fetch('/api/delivery/status'),
       ]);
-      const qData = await qRes.json();
-      const aData = await aRes.json();
-      const dData = await dRes.json().catch(() => ({}));
+      const qData = await parseJsonResponse(qRes);
+      const aData = await parseJsonResponse(aRes);
+      const dData = await parseJsonResponse(dRes).catch(() => ({}));
 
       if (!qRes.ok) throw new Error(qData?.error || `Erreur serveur HTTP ${qRes.status}`);
       if (!aRes.ok) throw new Error(aData?.error || `Erreur serveur HTTP ${aRes.status}`);
@@ -140,7 +141,7 @@ export const ValidationQueueView: React.FC<ValidationQueueViewProps> = ({ countr
 
   const refreshAudit = () => {
     fetch('/api/audit')
-      .then((r) => r.json())
+      .then((r) => (r.ok ? parseJsonResponse(r) : null))
       .then((d) => {
         if (d?.entries) setAuditEntries(d.entries);
       })
@@ -170,7 +171,7 @@ export const ValidationQueueView: React.FC<ValidationQueueViewProps> = ({ countr
           deliverySubject: sendNow ? draft.subject : undefined,
         }),
       });
-      const data = await res.json();
+      const data = await parseJsonResponse(res);
 
       if (data?.item) {
         setQueueItems((prev) => prev.map((entry) => (entry.id === item.id ? data.item : entry)));
@@ -224,7 +225,7 @@ export const ValidationQueueView: React.FC<ValidationQueueViewProps> = ({ countr
           reviewNotes: draft.reviewNotes,
         }),
       });
-      const data = await res.json();
+      const data = await parseJsonResponse(res);
 
       if (data?.item) {
         setQueueItems((prev) => prev.map((entry) => (entry.id === item.id ? data.item : entry)));
@@ -266,7 +267,7 @@ export const ValidationQueueView: React.FC<ValidationQueueViewProps> = ({ countr
           countryCode,
         }),
       });
-      const data = await res.json();
+      const data = await parseJsonResponse(res);
       if (!res.ok) throw new Error(data?.error || `Erreur serveur HTTP ${res.status}`);
       if (data?.item) {
         setQueueItems((prev) => [data.item, ...prev.filter((i) => i.id !== data.item.id)]);
@@ -904,15 +905,11 @@ export const ValidationQueueView: React.FC<ValidationQueueViewProps> = ({ countr
                     esc(e.status),
                   ]);
                   const csv = '\uFEFF' + [headers.map(esc).join(';'), ...rows.map((r) => r.join(';'))].join('\r\n');
-                  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-                  const url = URL.createObjectURL(blob);
-                  const a = document.createElement('a');
-                  a.href = url;
-                  a.download = `omnivectis_journal_audit_${new Date().toISOString().split('T')[0]}.csv`;
-                  document.body.appendChild(a);
-                  a.click();
-                  document.body.removeChild(a);
-                  URL.revokeObjectURL(url);
+                  triggerBlobDownload(
+                    csv,
+                    `omnivectis_journal_audit_${new Date().toISOString().split('T')[0]}.csv`,
+                    'text/csv;charset=utf-8;'
+                  );
                 }}
                 className="cursor-pointer px-3 py-1.5 text-xs font-medium text-stone-700 dark:text-stone-200 bg-[#F6F4EF] dark:bg-[#0D1017] hover:bg-[#EAE5DC] dark:hover:bg-white/[0.08] border border-stone-200 dark:border-white/[0.1] disabled:opacity-40 disabled:cursor-not-allowed rounded-xl transition-colors flex items-center gap-1.5"
               >

@@ -54,9 +54,20 @@ export const SimulatorView: React.FC<SimulatorViewProps> = ({
   // Editable Hypotheses
   const [showHypotheses, setShowHypotheses] = useState<boolean>(false);
   const [currencyMode, setCurrencyMode] = useState<'local' | 'eur'>(isAfricanUemoa ? 'local' : 'eur');
-  const [churnRate, setChurnRate] = useState<number>(5); // 5% monthly churn
-  const [variableCostPercent, setVariableCostPercent] = useState<number>(10); // 10% software/API/payment fees
-  const [localTaxRate, setLocalTaxRate] = useState<number>(currentGeoProfile.standardTaxRate); // e.g. 15% Niger BNC vs 21.1% France
+  const [churnRate, setChurnRate] = useState<number>(5);
+  const [variableCostPercent, setVariableCostPercent] = useState<number>(10);
+  const [localTaxRate, setLocalTaxRate] = useState<number>(currentGeoProfile.standardTaxRate);
+
+  React.useEffect(() => {
+    setLocalTaxRate(currentGeoProfile.standardTaxRate);
+    setCurrencyMode(isAfricanUemoa ? 'local' : 'eur');
+  }, [countryCode, currentGeoProfile.standardTaxRate, isAfricanUemoa]);
+
+  React.useEffect(() => {
+    if (initialSectors && initialSectors.length > 0) {
+      setSelectedSectorIds(initialSectors);
+    }
+  }, [initialSectors]);
 
   const toggleSector = (id: SectorCategory) => {
     if (selectedSectorIds.includes(id)) {
@@ -78,35 +89,97 @@ export const SimulatorView: React.FC<SimulatorViewProps> = ({
       timeHorizonMonths,
       automationLevel,
       targetMonthlyExpense,
+      countryCode,
+      currency: currentGeoProfile.currency,
+      churnRatePercent: churnRate,
+      variableCostsPercent: variableCostPercent,
+      localTaxRate,
     }),
-    [selectedSectorIds, startingCapital, weeklyHours, timeHorizonMonths, automationLevel, targetMonthlyExpense]
+    [
+      selectedSectorIds,
+      startingCapital,
+      weeklyHours,
+      timeHorizonMonths,
+      automationLevel,
+      targetMonthlyExpense,
+      countryCode,
+      currentGeoProfile.currency,
+      churnRate,
+      variableCostPercent,
+      localTaxRate,
+    ]
   );
 
   const rawResult = useMemo(() => calculateSimulation(simulationInputs), [simulationInputs]);
 
-  // Adjust for scenario mode
+  // Adjust for scenario mode and recompute cumulative cash & break-even cleanly
   const result = useMemo(() => {
     let multiplier = 1.0;
     if (scenarioMode === 'conservative') multiplier = 0.7;
     if (scenarioMode === 'aggressive') multiplier = 1.45;
 
+    const varRate = Math.max(0.02, Math.min(0.85, variableCostPercent / 100));
+    const taxRate = Math.max(0, Math.min(0.6, localTaxRate / 100));
+    const fixedCost = targetMonthlyExpense + 250;
+
+    let runningCash = startingCapital;
+    let scenarioBreakEven = 0;
+
+    const scenarioTimeline = rawResult.monthlyTimeline.map((item) => {
+      const scaledRevenue = Math.round(item.revenue * multiplier);
+      const operatingCosts = fixedCost + scaledRevenue * varRate;
+      const preTax = scaledRevenue - operatingCosts;
+      const tax = preTax > 0 ? preTax * taxRate : 0;
+      const costs = Math.round(operatingCosts + tax);
+      const netProfit = scaledRevenue - costs;
+      runningCash += netProfit;
+      if (runningCash > startingCapital && scenarioBreakEven === 0 && item.month > 1) {
+        scenarioBreakEven = item.month;
+      }
+      return {
+        ...item,
+        revenue: scaledRevenue,
+        costs,
+        netProfit,
+        cumulativeCash: Math.round(runningCash),
+      };
+    });
+
+    if (scenarioBreakEven === 0) {
+      scenarioBreakEven = timeHorizonMonths + 1;
+    }
+
+    const projectedMrr = Math.round(rawResult.projectedMrr * multiplier);
+    const projectedArr = projectedMrr * 12;
+    const steadyOperating = projectedArr * (1 - varRate) - fixedCost * 12;
+    const projectedEbitda = Math.round(
+      steadyOperating > 0 ? steadyOperating * (1 - taxRate) : steadyOperating
+    );
+    const netGain = runningCash - startingCapital;
+    const roiPercentage =
+      startingCapital > 0 ? Math.round((netGain / startingCapital) * 100) : Math.round(netGain / 10);
+
     return {
       ...rawResult,
-      projectedMrr: Math.round(rawResult.projectedMrr * multiplier),
-      projectedArr: Math.round(rawResult.projectedArr * multiplier),
-      projectedEbitda: Math.round(rawResult.projectedEbitda * multiplier),
+      projectedMrr,
+      projectedArr,
+      projectedEbitda,
+      breakEvenMonth: scenarioBreakEven,
+      roiPercentage,
       sectorBreakdown: rawResult.sectorBreakdown.map((s) => ({
         ...s,
         monthlyRevenue: Math.round(s.monthlyRevenue * multiplier),
       })),
-      monthlyTimeline: rawResult.monthlyTimeline.map((item) => ({
-        ...item,
-        revenue: Math.round(item.revenue * multiplier),
-        netProfit: Math.round(item.revenue * multiplier - item.costs),
-        cumulativeCash: Math.round(item.cumulativeCash * multiplier),
-      })),
+      monthlyTimeline: scenarioTimeline,
     };
-  }, [rawResult, scenarioMode]);
+  }, [rawResult, scenarioMode, variableCostPercent, localTaxRate, targetMonthlyExpense, startingCapital, timeHorizonMonths]);
+
+  const useLocalCurrency = currencyMode === 'local' && isLocalDifferentFromEur;
+  const displayCurrencySymbol = useLocalCurrency ? currentGeoProfile.currencySymbol : '€';
+  const formatSimAmount = (eurValue: number) => {
+    const converted = useLocalCurrency ? Math.round(eurValue * fxInfo.rate) : Math.round(eurValue);
+    return `${converted.toLocaleString('fr-FR')} ${displayCurrencySymbol}`;
+  };
 
   const maxTimelineRevenue = Math.max(...result.monthlyTimeline.map((m) => m.revenue), 1);
 
@@ -286,9 +359,7 @@ export const SimulatorView: React.FC<SimulatorViewProps> = ({
         <div className="flex items-center gap-2 font-mono tabular-nums">
           <span className="font-sans font-semibold text-blue-700 dark:text-blue-400">Synthèse Modèle :</span>
           <span className="text-stone-900 dark:text-stone-100 font-semibold">
-            {currencyMode === 'local' && isLocalDifferentFromEur
-              ? `MRR ${Math.round(result.projectedMrr * fxInfo.rate).toLocaleString('fr-FR')} ${currentGeoProfile.currencySymbol} · ARR ${Math.round(result.projectedArr * fxInfo.rate).toLocaleString('fr-FR')} ${currentGeoProfile.currencySymbol}`
-              : `MRR ${result.projectedMrr.toLocaleString('fr-FR')} € · ARR ${result.projectedArr.toLocaleString('fr-FR')} €`}
+            MRR {formatSimAmount(result.projectedMrr)} · ARR {formatSimAmount(result.projectedArr)}
           </span>
         </div>
         <span className="text-[11px] font-mono text-stone-600 dark:text-stone-400 tabular-nums">
@@ -347,7 +418,7 @@ export const SimulatorView: React.FC<SimulatorViewProps> = ({
               <div className="flex items-center justify-between text-xs">
                 <span className="text-stone-700 dark:text-stone-300">Capital de démarrage disponible</span>
                 <span className="font-mono font-semibold text-stone-900 dark:text-stone-100 tabular-nums">
-                  {startingCapital.toLocaleString()} €
+                  {formatSimAmount(startingCapital)}
                 </span>
               </div>
               <input
@@ -360,9 +431,9 @@ export const SimulatorView: React.FC<SimulatorViewProps> = ({
                 className="w-full accent-blue-700 dark:accent-blue-500 cursor-pointer"
               />
               <div className="flex justify-between text-[11px] text-stone-500 dark:text-stone-400 font-mono">
-                <span>0 € (Bootstrap)</span>
-                <span>15 000 €</span>
-                <span>30 000 €</span>
+                <span>{formatSimAmount(0)} (Bootstrap)</span>
+                <span>{formatSimAmount(15000)}</span>
+                <span>{formatSimAmount(30000)}</span>
               </div>
             </div>
 
@@ -447,7 +518,7 @@ export const SimulatorView: React.FC<SimulatorViewProps> = ({
               <div className="flex items-center justify-between text-xs">
                 <span className="text-stone-700 dark:text-stone-300">Budget outils & marketing mensuel</span>
                 <span className="font-mono font-semibold text-stone-900 dark:text-stone-100 tabular-nums">
-                  {targetMonthlyExpense} € / mois
+                  {formatSimAmount(targetMonthlyExpense)} / mois
                 </span>
               </div>
               <input
@@ -473,7 +544,7 @@ export const SimulatorView: React.FC<SimulatorViewProps> = ({
                 <span>MRR Modélisé</span>
               </div>
               <div className="text-xl font-bold font-mono text-emerald-700 dark:text-emerald-400 tabular-nums mt-1.5">
-                {result.projectedMrr.toLocaleString()} €
+                {formatSimAmount(result.projectedMrr)}
               </div>
               <div className="text-[11px] text-stone-500 dark:text-stone-400 mt-0.5">
                 À maturité mois {timeHorizonMonths}
@@ -486,10 +557,10 @@ export const SimulatorView: React.FC<SimulatorViewProps> = ({
                 <span>ARR Modélisé</span>
               </div>
               <div className="text-xl font-bold font-mono text-blue-700 dark:text-blue-400 tabular-nums mt-1.5">
-                {result.projectedArr.toLocaleString()} €
+                {formatSimAmount(result.projectedArr)}
               </div>
               <div className="text-[11px] text-stone-500 dark:text-stone-400 mt-0.5 font-mono tabular-nums">
-                EBITDA : {result.projectedEbitda.toLocaleString()} €
+                EBITDA : {formatSimAmount(result.projectedEbitda)}
               </div>
             </div>
 
@@ -499,10 +570,10 @@ export const SimulatorView: React.FC<SimulatorViewProps> = ({
                 <span>Point Mort</span>
               </div>
               <div className="text-xl font-bold font-mono text-teal-700 dark:text-teal-400 tabular-nums mt-1.5">
-                Mois {result.breakEvenMonth}
+                {result.breakEvenMonth > timeHorizonMonths ? `> ${timeHorizonMonths}m` : `Mois ${result.breakEvenMonth}`}
               </div>
               <div className="text-[11px] text-stone-500 dark:text-stone-400 mt-0.5 font-mono tabular-nums">
-                ROI net : +{result.roiPercentage}%
+                ROI net : {result.roiPercentage >= 0 ? `+${result.roiPercentage}%` : `${result.roiPercentage}%`}
               </div>
             </div>
 
@@ -528,7 +599,7 @@ export const SimulatorView: React.FC<SimulatorViewProps> = ({
                 <span>Contribution Indicative par Secteur Actif</span>
               </span>
               <span className="text-xs text-stone-600 dark:text-stone-400 font-mono tabular-nums">
-                Total : {result.projectedMrr.toLocaleString()} € / mois
+                Total : {formatSimAmount(result.projectedMrr)} / mois
               </span>
             </div>
 
@@ -576,7 +647,7 @@ export const SimulatorView: React.FC<SimulatorViewProps> = ({
                     <div className="flex items-center gap-4">
                       <div className="text-right font-mono tabular-nums">
                         <span className="text-stone-900 dark:text-stone-100 font-semibold">
-                          {sec.monthlyRevenue.toLocaleString()} €
+                          {formatSimAmount(sec.monthlyRevenue)}
                         </span>
                         <span className="text-stone-500 dark:text-stone-400 ml-1.5">({sec.sharePercent}%)</span>
                       </div>
@@ -584,7 +655,7 @@ export const SimulatorView: React.FC<SimulatorViewProps> = ({
                         onClick={() =>
                           onTriggerBlueprint(
                             sec.sectorId,
-                            `${sec.monthlyRevenue.toLocaleString()} € / mois`
+                            `${formatSimAmount(sec.monthlyRevenue)} / mois`
                           )
                         }
                         className="cursor-pointer text-[11px] font-semibold text-blue-700 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 flex items-center gap-1 transition-colors whitespace-nowrap"
@@ -628,9 +699,9 @@ export const SimulatorView: React.FC<SimulatorViewProps> = ({
                   >
                     <div className="opacity-0 group-hover:opacity-100 pointer-events-none absolute bottom-full mb-2 bg-white dark:bg-[#1C2130] border border-stone-200 dark:border-white/[0.12] text-stone-800 dark:text-stone-200 text-[10px] font-mono p-2.5 rounded-xl shadow-lg whitespace-nowrap z-20 transition-opacity tabular-nums">
                       <div className="font-semibold text-stone-900 dark:text-stone-100 mb-0.5">Mois {item.month}</div>
-                      <div className="text-emerald-700 dark:text-emerald-400">Revenu : {item.revenue.toLocaleString()} €</div>
-                      <div className="text-rose-700 dark:text-rose-400">Coûts : {item.costs.toLocaleString()} €</div>
-                      <div className="text-teal-700 dark:text-teal-400 font-semibold">Profit net : {item.netProfit.toLocaleString()} €</div>
+                      <div className="text-emerald-700 dark:text-emerald-400">Revenu : {formatSimAmount(item.revenue)}</div>
+                      <div className="text-rose-700 dark:text-rose-400">Coûts : {formatSimAmount(item.costs)}</div>
+                      <div className="text-teal-700 dark:text-teal-400 font-semibold">Profit net : {formatSimAmount(item.netProfit)}</div>
                     </div>
 
                     <div className="w-full flex items-end justify-center gap-0.5 h-full">
@@ -654,7 +725,7 @@ export const SimulatorView: React.FC<SimulatorViewProps> = ({
             <div className="flex items-center justify-between text-xs text-stone-600 dark:text-stone-400 pt-1">
               <span>Trésorerie cumulée finale estimée :</span>
               <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400 text-sm tabular-nums">
-                {result.monthlyTimeline[result.monthlyTimeline.length - 1]?.cumulativeCash.toLocaleString()} €
+                {formatSimAmount(result.monthlyTimeline[result.monthlyTimeline.length - 1]?.cumulativeCash || 0)}
               </span>
             </div>
           </div>
@@ -674,7 +745,7 @@ export const SimulatorView: React.FC<SimulatorViewProps> = ({
               onClick={() =>
                 onTriggerBlueprint(
                   selectedSectorIds[0],
-                  `${result.projectedMrr.toLocaleString()} € / mois`
+                  `${formatSimAmount(result.projectedMrr)} / mois`
                 )
               }
               className="cursor-pointer px-4 py-2.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-xl transition-colors whitespace-nowrap shrink-0"

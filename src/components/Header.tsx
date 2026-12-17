@@ -10,6 +10,7 @@ export type ActiveTab =
   | 'radar'
   | 'opportunities'
   | 'kits'
+  | 'prospects'
   | 'validation'
   | 'sales'
   | 'simulator'
@@ -23,6 +24,7 @@ const TAB_LABELS: Record<ActiveTab, string> = {
   radar: 'Radar & Signaux',
   opportunities: 'Opportunités',
   kits: 'Dossiers & Plans',
+  prospects: 'Clients & Prospects Réels',
   validation: 'À Valider & Journal',
   sales: 'Encaissements Réels',
   simulator: 'Simulateur',
@@ -81,15 +83,15 @@ export const Header: React.FC<HeaderProps> = ({
           <span className="text-stone-900 dark:text-stone-100 font-semibold truncate">
             {TAB_LABELS[activeTab]}
           </span>
-          <span className="text-stone-300 dark:text-stone-600" aria-hidden="true">·</span>
-          <span className="text-stone-500 dark:text-stone-400 font-mono text-xs whitespace-nowrap shrink-0">
+          <span className="text-stone-300 dark:text-stone-600 hidden sm:inline" aria-hidden="true">·</span>
+          <span className="text-stone-500 dark:text-stone-400 font-mono text-xs whitespace-nowrap shrink-0 hidden sm:inline">
             {currentProfile.countryName} ({currentProfile.currency})
           </span>
         </div>
       </div>
 
       {/* Right: Theme Switcher + Account & Action Controls */}
-      <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+      <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
         {/* Segmented Light / Dark Theme Switcher */}
         <div
           className="inline-flex items-center p-0.5 rounded-xl bg-[#EFECE6] dark:bg-[#141720] border border-stone-200/90 dark:border-white/[0.1] shrink-0"
@@ -169,10 +171,11 @@ export const Header: React.FC<HeaderProps> = ({
 
         <button
           onClick={onQuickAction}
-          className="cursor-pointer px-4 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 rounded-xl transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 shadow-[0_1px_2px_rgba(4,120,87,0.2)]"
+          className="cursor-pointer px-2.5 sm:px-4 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 rounded-xl transition-colors whitespace-nowrap shrink-0 flex items-center gap-1 sm:gap-1.5 shadow-[0_1px_2px_rgba(4,120,87,0.2)]"
         >
           <DollarSign className="w-3.5 h-3.5" />
-          <span>Saisir une Vente</span>
+          <span className="sm:hidden">Vente</span>
+          <span className="hidden sm:inline">Saisir une Vente</span>
         </button>
       </div>
 

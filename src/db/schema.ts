@@ -192,6 +192,32 @@ export const companyProfiles = pgTable('company_profiles', {
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 
+// Discovered real companies / organizations matching opportunities via Google Search grounding
+export const realProspects = pgTable('real_prospects', {
+  id: text('id').primaryKey(),
+  userUid: text('user_uid')
+    .references(() => users.uid)
+    .notNull(),
+  companyName: text('company_name').notNull(),
+  sectorOrActivity: text('sector_or_activity').notNull(),
+  location: text('location').notNull(),
+  countryCode: text('country_code').notNull(),
+  opportunityTitle: text('opportunity_title').notNull(),
+  signalType: text('signal_type').notNull(),
+  detectedSituation: text('detected_situation').notNull(),
+  whyTheyNeedYou: text('why_they_need_you').notNull(),
+  publicContact: text('public_contact').notNull().default(''),
+  websiteUrl: text('website_url').notNull().default(''),
+  sourceTitle: text('source_title').notNull().default(''),
+  sourceUrl: text('source_url').notNull().default(''),
+  groundingSources: jsonb('grounding_sources').$type<{ title: string; uri: string }[]>().notNull().default([]),
+  suggestedPitch: text('suggested_pitch').notNull(),
+  suggestedSubject: text('suggested_subject').notNull(),
+  status: text('status').notNull().default('a_contacter'),
+  notes: text('notes').notNull().default(''),
+  createdAt: text('created_at').notNull(),
+});
+
 // Key-value state table for shared/global operational snapshots (signals, source_health, fx_rates, usage_stats)
 export const appState = pgTable('app_state', {
   key: text('key').primaryKey(),
@@ -210,4 +236,5 @@ export const usersRelations = relations(users, ({ many }) => ({
   auditLog: many(auditLog),
   realSales: many(realSales),
   companyProfiles: many(companyProfiles),
+  realProspects: many(realProspects),
 }));

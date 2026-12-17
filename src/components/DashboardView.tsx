@@ -51,6 +51,7 @@ import {
 } from '../utils/liveStream';
 import { ActiveTab } from './Header';
 import { useTheme } from '../hooks/useTheme';
+import { parseJsonResponse } from '../utils/api';
 
 interface DashboardViewProps {
   simulationResult: SimulationResult;
@@ -91,7 +92,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [loadingOps, setLoadingOps] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const fetchSeqRef = React.useRef<number>(0);
+
   const fetchDashboardData = async () => {
+    const seq = ++fetchSeqRef.current;
     setLoadingOps(true);
     setErrorMsg(null);
     const errors: string[] = [];
@@ -103,10 +107,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       fetch('/api/signals/live'),
     ]);
 
+    if (seq !== fetchSeqRef.current) return;
+
     if (salesRes.status === 'fulfilled') {
       if (salesRes.value.ok) {
-        const data = await salesRes.value.json();
-        if (Array.isArray(data.sales)) setSales(data.sales);
+        try {
+          const data = await parseJsonResponse(salesRes.value);
+          if (seq === fetchSeqRef.current && Array.isArray(data.sales)) setSales(data.sales);
+        } catch {
+          errors.push('Ventes (format)');
+        }
       } else {
         errors.push(`Ventes (HTTP ${salesRes.value.status})`);
       }
@@ -116,8 +126,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
     if (valRes.status === 'fulfilled') {
       if (valRes.value.ok) {
-        const data = await valRes.value.json();
-        if (Array.isArray(data.items)) setValidationItems(data.items);
+        try {
+          const data = await parseJsonResponse(valRes.value);
+          if (seq === fetchSeqRef.current && Array.isArray(data.items)) setValidationItems(data.items);
+        } catch {
+          errors.push('Validation (format)');
+        }
       } else {
         errors.push(`Validation (HTTP ${valRes.value.status})`);
       }
@@ -127,8 +141,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
     if (oppRes.status === 'fulfilled') {
       if (oppRes.value.ok) {
-        const data = await oppRes.value.json();
-        if (Array.isArray(data.opportunities)) setOpportunities(data.opportunities);
+        try {
+          const data = await parseJsonResponse(oppRes.value);
+          if (seq === fetchSeqRef.current && Array.isArray(data.opportunities)) setOpportunities(data.opportunities);
+        } catch {
+          errors.push('Opportunités (format)');
+        }
       } else {
         errors.push(`Opportunités (HTTP ${oppRes.value.status})`);
       }
@@ -138,9 +156,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
     if (sigRes.status === 'fulfilled') {
       if (sigRes.value.ok) {
-        const data = await sigRes.value.json();
-        if (Array.isArray(data.signals)) setSignals(data.signals);
-        if (Array.isArray(data.sourceHealth)) setSourceHealth(data.sourceHealth);
+        try {
+          const data = await parseJsonResponse(sigRes.value);
+          if (seq === fetchSeqRef.current && Array.isArray(data.signals)) setSignals(data.signals);
+          if (seq === fetchSeqRef.current && Array.isArray(data.sourceHealth)) setSourceHealth(data.sourceHealth);
+        } catch {
+          errors.push('Signaux (format)');
+        }
       } else {
         errors.push(`Signaux (HTTP ${sigRes.value.status})`);
       }
@@ -148,6 +170,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       errors.push('Signaux (réseau)');
     }
 
+    if (seq !== fetchSeqRef.current) return;
     if (errors.length > 0) {
       setErrorMsg(`Certaines données temps réel n'ont pas pu être chargées : ${errors.join(', ')}.`);
     }
@@ -155,7 +178,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   };
 
   useEffect(() => {
+    setOpportunities([]);
     void fetchDashboardData();
+    return () => {
+      fetchSeqRef.current += 1;
+    };
   }, [countryCode]);
 
   useEffect(() => {

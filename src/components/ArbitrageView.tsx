@@ -15,10 +15,26 @@ import {
 import { SectorCategory, SavedArbitrageRecord, ArbitrageAnalysis } from '../types/market';
 import { CROSS_SECTOR_COMBINATIONS, ECONOMIC_SECTORS } from '../data/sectorsData';
 import { subscribeLiveEvent } from '../utils/liveStream';
+import { parseJsonResponse } from '../utils/api';
 
 interface ArbitrageViewProps {
   onOpenBlueprintForArbitrage: (sectorId: SectorCategory, customTitle: string) => void;
 }
+
+const RISK_TOLERANCE_OPTIONS = [
+  {
+    value: 'Prudent (Cash-flow rapide, zéro stock, faible capital)',
+    label: 'Prudent (Faible risque)',
+  },
+  {
+    value: 'Équilibré (Risque modéré, cash récurrent)',
+    label: 'Équilibré (Cash récurrent)',
+  },
+  {
+    value: 'Agressif (Effet de levier maximal, forte croissance)',
+    label: 'Agressif (Effet de levier)',
+  },
+];
 
 export const ArbitrageView: React.FC<ArbitrageViewProps> = ({
   onOpenBlueprintForArbitrage,
@@ -28,23 +44,78 @@ export const ArbitrageView: React.FC<ArbitrageViewProps> = ({
   const [riskTolerance, setRiskTolerance] = useState<string>('Équilibré (Risque modéré, cash récurrent)');
   const [analyzing, setAnalyzing] = useState<boolean>(false);
   const [customArbitrage, setCustomArbitrage] = useState<ArbitrageAnalysis | null>(null);
+  const [displayedMeta, setDisplayedMeta] = useState<{
+    sectorAId: SectorCategory;
+    sectorAName: string;
+    sectorBId: SectorCategory;
+    sectorBName: string;
+    riskTolerance: string;
+    createdAt?: string;
+    isArchived?: boolean;
+  } | null>(null);
   const [savedArbitrages, setSavedArbitrages] = useState<SavedArbitrageRecord[]>([]);
   const [activeRecordId, setActiveRecordId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const sectorA = ECONOMIC_SECTORS.find((s) => s.id === sectorAId) || ECONOMIC_SECTORS[0];
   const sectorB = ECONOMIC_SECTORS.find((s) => s.id === sectorBId) || ECONOMIC_SECTORS[1];
 
+  const loadArbitrageRecord = (rec: SavedArbitrageRecord, isArchived = true) => {
+    const matchedA = ECONOMIC_SECTORS.find((s) => s.name === rec.sectorA);
+    const matchedB = ECONOMIC_SECTORS.find((s) => s.name === rec.sectorB);
+    const resolvedAId = matchedA?.id || sectorAId;
+    const resolvedBId = matchedB?.id || sectorBId;
+    if (matchedA) setSectorAId(matchedA.id);
+    if (matchedB) setSectorBId(matchedB.id);
+    if (rec.riskTolerance) setRiskTolerance(rec.riskTolerance);
+    setActiveRecordId(rec.id);
+    setCustomArbitrage(rec.analysis);
+    setDisplayedMeta({
+      sectorAId: resolvedAId,
+      sectorAName: rec.sectorA || matchedA?.name || sectorA.name,
+      sectorBId: resolvedBId,
+      sectorBName: rec.sectorB || matchedB?.name || sectorB.name,
+      riskTolerance: rec.riskTolerance || riskTolerance,
+      createdAt: rec.createdAt,
+      isArchived,
+    });
+    setError(null);
+  };
+
+  const handleResetToBlank = () => {
+    setActiveRecordId(null);
+    setCustomArbitrage(null);
+    setDisplayedMeta(null);
+    setError(null);
+  };
+
   React.useEffect(() => {
+    let cancelled = false;
     fetch('/api/arbitrages')
-      .then((res) => (res.ok ? res.json() : null))
+      .then((res) => (res.ok ? parseJsonResponse(res) : null))
       .then((data) => {
+        if (cancelled) return;
         if (Array.isArray(data?.arbitrages) && data.arbitrages.length > 0) {
           setSavedArbitrages(data.arbitrages);
           setCustomArbitrage((prev) => {
             if (prev) return prev;
             const first = data.arbitrages[0] as SavedArbitrageRecord;
+            const matchedA = ECONOMIC_SECTORS.find((s) => s.name === first.sectorA);
+            const matchedB = ECONOMIC_SECTORS.find((s) => s.name === first.sectorB);
+            if (matchedA) setSectorAId(matchedA.id);
+            if (matchedB) setSectorBId(matchedB.id);
+            if (first.riskTolerance) setRiskTolerance(first.riskTolerance);
             setActiveRecordId(first.id);
+            setDisplayedMeta({
+              sectorAId: matchedA?.id || 'ai_deeptech',
+              sectorAName: first.sectorA || matchedA?.name || ECONOMIC_SECTORS[0].name,
+              sectorBId: matchedB?.id || 'cleantech',
+              sectorBName: first.sectorB || matchedB?.name || ECONOMIC_SECTORS[1].name,
+              riskTolerance: first.riskTolerance || 'Équilibré (Risque modéré, cash récurrent)',
+              createdAt: first.createdAt,
+              isArchived: true,
+            });
             return first.analysis;
           });
         }
@@ -59,23 +130,30 @@ export const ArbitrageView: React.FC<ArbitrageViewProps> = ({
         }
       }
     );
-    return () => unsub();
+    return () => {
+      cancelled = true;
+      unsub();
+    };
   }, []);
 
   const handleDeleteSaved = async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
+    if (confirmDeleteId !== id) {
+      setConfirmDeleteId(id);
+      return;
+    }
+    setConfirmDeleteId(null);
     try {
       const res = await fetch(`/api/arbitrages/${id}`, { method: 'DELETE' });
-      const data = await res.json();
-      if (res.ok && Array.isArray(data?.arbitrages)) {
+      const data = await parseJsonResponse(res);
+      if (!res.ok) throw new Error(data?.error || `Erreur serveur HTTP ${res.status}`);
+      if (Array.isArray(data?.arbitrages)) {
         setSavedArbitrages(data.arbitrages);
         if (activeRecordId === id) {
           if (data.arbitrages.length > 0) {
-            setActiveRecordId(data.arbitrages[0].id);
-            setCustomArbitrage(data.arbitrages[0].analysis);
+            loadArbitrageRecord(data.arbitrages[0], true);
           } else {
-            setActiveRecordId(null);
-            setCustomArbitrage(null);
+            handleResetToBlank();
           }
         }
       }
@@ -91,6 +169,9 @@ export const ArbitrageView: React.FC<ArbitrageViewProps> = ({
     }
     setAnalyzing(true);
     setError(null);
+    setCustomArbitrage(null);
+    setActiveRecordId(null);
+    setDisplayedMeta(null);
 
     try {
       const response = await fetch('/api/arbitrage/analyze', {
@@ -103,12 +184,21 @@ export const ArbitrageView: React.FC<ArbitrageViewProps> = ({
         }),
       });
 
-      const data = await response.json();
+      const data = await parseJsonResponse(response);
       if (!response.ok || !data.success) {
         throw new Error(data.error || "Erreur lors de l'analyse d'arbitrage.");
       }
 
       setCustomArbitrage(data.analysis);
+      setDisplayedMeta({
+        sectorAId,
+        sectorAName: sectorA.name,
+        sectorBId,
+        sectorBName: sectorB.name,
+        riskTolerance,
+        createdAt: data.record?.createdAt,
+        isArchived: false,
+      });
       if (data.record) {
         setActiveRecordId(data.record.id);
         setSavedArbitrages((prev) => [data.record, ...prev.filter((a) => a.id !== data.record.id)]);
@@ -198,15 +288,36 @@ export const ArbitrageView: React.FC<ArbitrageViewProps> = ({
           </div>
         </div>
 
-        {/* Action Button */}
-        <div className="flex flex-col sm:flex-row items-center justify-between gap-4 pt-3 border-t border-stone-200/80 dark:border-white/[0.08]">
-          <div className="text-xs text-stone-600 dark:text-stone-400">
-            Objectif : Détecter comment vendre la valeur de {sectorA.name} aux acteurs de {sectorB.name}.
+        {/* Risk Tolerance & Action Button */}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pt-3 border-t border-stone-200/80 dark:border-white/[0.08]">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+            <div className="flex items-center gap-2">
+              <label className="text-xs font-medium text-stone-700 dark:text-stone-300 whitespace-nowrap">
+                Tolérance au risque :
+              </label>
+              <select
+                value={riskTolerance}
+                onChange={(e) => setRiskTolerance(e.target.value)}
+                className="bg-[#F6F4EF] dark:bg-[#0D1017] border border-stone-200 dark:border-white/[0.08] text-stone-900 dark:text-stone-100 text-xs rounded-xl px-3 py-2 cursor-pointer focus:outline-none focus:border-blue-600 dark:focus:border-blue-500"
+              >
+                {RISK_TOLERANCE_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+                {!RISK_TOLERANCE_OPTIONS.some((opt) => opt.value === riskTolerance) && riskTolerance && (
+                  <option value={riskTolerance}>{riskTolerance}</option>
+                )}
+              </select>
+            </div>
+            <span className="text-xs text-stone-500 dark:text-stone-400">
+              Vendre {sectorA.name} à {sectorB.name}
+            </span>
           </div>
           <button
             onClick={handleRunArbitrage}
             disabled={analyzing}
-            className="cursor-pointer px-4 py-2.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 disabled:bg-stone-200 dark:disabled:bg-white/[0.08] disabled:text-stone-500 dark:disabled:text-stone-500 rounded-xl transition-colors flex items-center gap-2 whitespace-nowrap"
+            className="cursor-pointer px-4 py-2.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 disabled:bg-stone-200 dark:disabled:bg-white/[0.08] disabled:text-stone-500 dark:disabled:text-stone-500 rounded-xl transition-colors flex items-center gap-2 whitespace-nowrap self-start lg:self-auto"
           >
             {analyzing ? (
               <>
@@ -242,10 +353,7 @@ export const ArbitrageView: React.FC<ArbitrageViewProps> = ({
             {savedArbitrages.map((rec) => (
               <div
                 key={rec.id}
-                onClick={() => {
-                  setActiveRecordId(rec.id);
-                  setCustomArbitrage(rec.analysis);
-                }}
+                onClick={() => loadArbitrageRecord(rec, true)}
                 className={`cursor-pointer px-3 py-1.5 rounded-xl border text-xs flex items-center gap-2 transition-colors ${
                   activeRecordId === rec.id
                     ? 'bg-blue-50 dark:bg-blue-950/40 border-blue-400 dark:border-blue-500/40 text-stone-900 dark:text-stone-100 font-medium'
@@ -256,10 +364,15 @@ export const ArbitrageView: React.FC<ArbitrageViewProps> = ({
                 <button
                   type="button"
                   onClick={(e) => handleDeleteSaved(rec.id, e)}
-                  className="text-stone-400 dark:text-stone-500 hover:text-rose-700 dark:hover:text-rose-400 cursor-pointer"
-                  title="Supprimer l'analyse"
+                  onBlur={() => setConfirmDeleteId((curr) => (curr === rec.id ? null : curr))}
+                  className={`px-1.5 py-0.5 rounded-md text-[10px] font-medium cursor-pointer transition-colors ${
+                    confirmDeleteId === rec.id
+                      ? 'bg-rose-600 text-white'
+                      : 'text-stone-400 dark:text-stone-500 hover:text-rose-700 dark:hover:text-rose-400'
+                  }`}
+                  title={confirmDeleteId === rec.id ? 'Cliquer pour confirmer la suppression' : "Supprimer l'analyse"}
                 >
-                  <Trash2 className="w-3 h-3" />
+                  {confirmDeleteId === rec.id ? 'Confirmer' : <Trash2 className="w-3 h-3" />}
                 </button>
               </div>
             ))}
@@ -267,20 +380,51 @@ export const ArbitrageView: React.FC<ArbitrageViewProps> = ({
         </div>
       )}
 
+      {analyzing && (
+        <div className="p-12 bg-white dark:bg-[#141720] border border-stone-200/90 dark:border-white/[0.08] rounded-2xl shadow-[0_1px_3px_rgba(28,25,23,0.04)] dark:shadow-[0_2px_10px_rgba(0,0,0,0.3)] text-center space-y-4">
+          <Loader2 className="w-7 h-7 text-blue-700 dark:text-blue-400 animate-spin mx-auto" />
+          <div className="font-display text-sm font-semibold text-stone-900 dark:text-stone-100">
+            Modélisation de convergence entre {sectorA.name} et {sectorB.name}...
+          </div>
+          <p className="text-xs text-stone-600 dark:text-stone-400 max-w-sm mx-auto leading-relaxed">
+            Analyse des asymétries de marges, de flux et d'avantage concurrentiel via Gemini.
+          </p>
+        </div>
+      )}
+
       {/* Custom Generated Arbitrage Output */}
-      {customArbitrage && (
-        <div className="bg-white dark:bg-[#141720] border border-blue-200 dark:border-blue-500/30 rounded-2xl shadow-[0_1px_3px_rgba(28,25,23,0.04)] dark:shadow-[0_2px_10px_rgba(0,0,0,0.3)] divide-y divide-stone-200/80 dark:divide-white/[0.07]">
+      {customArbitrage && !analyzing && (
+        <div className="bg-white dark:bg-[#141720] border border-blue-200 dark:border-blue-500/30 rounded-2xl shadow-[0_1px_3px_rgba(28,25,23,0.04)] dark:shadow-[0_2px_10px_rgba(0,0,0,0.3)] divide-y divide-stone-200/80 dark:divide-white/[0.07] overflow-hidden">
+          {displayedMeta?.isArchived && (
+            <div className="px-6 py-2.5 bg-amber-50/80 dark:bg-amber-950/25 flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-amber-900 dark:text-amber-200">
+              <span>
+                Analyse sauvegardée dans votre historique
+                {displayedMeta.createdAt
+                  ? ` le ${new Date(displayedMeta.createdAt).toLocaleDateString('fr-FR')}`
+                  : ''}
+                . Modifiez les secteurs ci-dessus et lancez une nouvelle analyse pour actualiser.
+              </span>
+              <button
+                type="button"
+                onClick={handleResetToBlank}
+                className="cursor-pointer font-semibold underline hover:text-amber-950 dark:hover:text-amber-100 shrink-0"
+              >
+                Nouvelle analyse vierge
+              </button>
+            </div>
+          )}
+
           <div className="p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
               <span className="text-xs font-medium text-blue-700 dark:text-blue-400">
-                Modèle d'Arbitrage Découvert
+                Modèle d'Arbitrage Découvert · {displayedMeta?.sectorAName || sectorA.name} × {displayedMeta?.sectorBName || sectorB.name}
               </span>
               <h3 className="font-display text-xl font-semibold text-stone-900 dark:text-stone-100 tracking-tight mt-0.5">
                 {customArbitrage.conceptName}
               </h3>
             </div>
             <div className="sm:text-right">
-              <span className="text-[11px] text-stone-500 dark:text-stone-400 block">Potentiel de Cash-Flow Net</span>
+              <span className="text-[11px] text-stone-500 dark:text-stone-400 block">Potentiel de Cash-Flow Net (Indicatif)</span>
               <span className="text-base font-semibold font-mono text-emerald-700 dark:text-emerald-400 tabular-nums">
                 {customArbitrage.estimatedMonthlyCashflow}
               </span>
@@ -299,7 +443,7 @@ export const ArbitrageView: React.FC<ArbitrageViewProps> = ({
           <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-stone-200/80 dark:divide-white/[0.07]">
             <div className="p-6 space-y-1.5">
               <span className="text-xs font-semibold text-blue-700 dark:text-blue-400 block">
-                Flux 1 via {sectorA.name}
+                Flux 1 via {displayedMeta?.sectorAName || sectorA.name}
               </span>
               <p className="text-xs text-stone-700 dark:text-stone-300 leading-relaxed">
                 {customArbitrage.revenueStreamA}
@@ -308,7 +452,7 @@ export const ArbitrageView: React.FC<ArbitrageViewProps> = ({
 
             <div className="p-6 space-y-1.5">
               <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 block">
-                Flux 2 via {sectorB.name}
+                Flux 2 via {displayedMeta?.sectorBName || sectorB.name}
               </span>
               <p className="text-xs text-stone-700 dark:text-stone-300 leading-relaxed">
                 {customArbitrage.revenueStreamB}
@@ -326,7 +470,12 @@ export const ArbitrageView: React.FC<ArbitrageViewProps> = ({
 
           <div className="p-4 flex justify-end">
             <button
-              onClick={() => onOpenBlueprintForArbitrage(sectorAId, customArbitrage.conceptName)}
+              onClick={() =>
+                onOpenBlueprintForArbitrage(
+                  displayedMeta?.sectorAId || sectorAId,
+                  customArbitrage.conceptName
+                )
+              }
               className="cursor-pointer px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-xl transition-colors flex items-center gap-2"
             >
               <span>Générer le Dossier d'Exécution pour cette Convergence</span>

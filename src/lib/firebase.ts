@@ -16,6 +16,11 @@ googleAuthProvider.setCustomParameters({ prompt: 'select_account' });
 
 // Store Firebase ID Token strictly in memory (never in localStorage)
 let cachedIdToken: string | null = null;
+let activeGoogleSignInPromise: Promise<{ user: User; idToken: string }> | null = null;
+
+export function isGoogleSignInInFlight(): boolean {
+  return activeGoogleSignInPromise !== null;
+}
 
 export function getCachedIdToken(): string | null {
   return cachedIdToken;
@@ -32,11 +37,27 @@ export async function refreshIdToken(): Promise<string | null> {
   return token;
 }
 
-export async function signInWithGoogle(): Promise<{ user: User; idToken: string }> {
-  const result = await signInWithPopup(auth, googleAuthProvider);
-  const idToken = await result.user.getIdToken();
-  cachedIdToken = idToken;
-  return { user: result.user, idToken };
+export function signInWithGoogle(): Promise<{ user: User; idToken: string }> {
+  if (activeGoogleSignInPromise) {
+    return activeGoogleSignInPromise;
+  }
+
+  // Call signInWithPopup synchronously in the user-gesture stack to preserve popup context
+  const popupPromise = signInWithPopup(auth, googleAuthProvider)
+    .then(async (result) => {
+      const idToken = await result.user.getIdToken();
+      cachedIdToken = idToken;
+      return { user: result.user, idToken };
+    })
+    .finally(() => {
+      if (activeGoogleSignInPromise === requestPromise) {
+        activeGoogleSignInPromise = null;
+      }
+    });
+
+  const requestPromise = popupPromise;
+  activeGoogleSignInPromise = requestPromise;
+  return requestPromise;
 }
 
 export async function signOutGoogle(): Promise<void> {

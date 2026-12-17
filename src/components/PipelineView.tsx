@@ -6,6 +6,7 @@ import {
   CheckSquare,
   Square,
   ArrowRight,
+  ArrowLeft,
   DollarSign,
   Download,
   Upload,
@@ -18,6 +19,7 @@ import { CountryCode, LiveFxRates, PipelineItem, SectorCategory } from '../types
 import { ECONOMIC_SECTORS } from '../data/sectorsData';
 import { GEO_PROFILES } from '../data/geoProfiles';
 import { convertCurrency } from '../utils/currency';
+import { triggerBlobDownload } from '../utils/api';
 
 interface PipelineViewProps {
   items: PipelineItem[];
@@ -44,11 +46,25 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
   const [newTargetMrr, setNewTargetMrr] = useState<number>(activeCurrency === 'XOF' ? 1500000 : 5000);
   const [newNotes, setNewNotes] = useState<string>('');
 
-  // Inline card edit state
+  // Inline card edit & delete confirm state
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [editTargetMrr, setEditTargetMrr] = useState<number>(0);
   const [editCurrentMrr, setEditCurrentMrr] = useState<number>(0);
   const [editNotes, setEditNotes] = useState<string>('');
+
+  React.useEffect(() => {
+    setNewTargetMrr(activeCurrency === 'XOF' ? 1500000 : 5000);
+  }, [activeCurrency]);
+
+  React.useEffect(() => {
+    if (!showAddModal) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowAddModal(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [showAddModal]);
 
   const stages: { key: PipelineItem['stage']; label: string; color: string }[] = [
     { key: 'discovery', label: '01. Découverte & Étude de Marché', color: 'border-stone-200/90 dark:border-white/[0.08]' },
@@ -118,6 +134,11 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
   };
 
   const handleDelete = (id: string) => {
+    if (confirmDeleteId !== id) {
+      setConfirmDeleteId(id);
+      return;
+    }
+    setConfirmDeleteId(null);
     onUpdateItems(items.filter((item) => item.id !== id));
     if (editingId === id) setEditingId(null);
   };
@@ -138,25 +159,25 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
 
   const handleToggleChecklist = (itemId: string, checkIdx: number) => {
     onUpdateItems(
-      items.map((item) => {
-        if (item.id === itemId) {
-          const updated = [...item.checklists];
-          updated[checkIdx].done = !updated[checkIdx].done;
-          return { ...item, checklists: updated };
-        }
-        return item;
-      })
+      items.map((item) =>
+        item.id === itemId
+          ? {
+              ...item,
+              checklists: item.checklists.map((chk, idx) =>
+                idx === checkIdx ? { ...chk, done: !chk.done } : chk
+              ),
+            }
+          : item
+      )
     );
   };
 
   const handleExportJSON = () => {
-    const blob = new Blob([JSON.stringify(items, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `omnivectis-pipeline-${new Date().toISOString().split('T')[0]}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    triggerBlobDownload(
+      JSON.stringify(items, null, 2),
+      `omnivectis-pipeline-${new Date().toISOString().split('T')[0]}.json`,
+      'application/json'
+    );
   };
 
   const totalTargetMrr = items.reduce((acc, curr) => acc + toActiveCurrency(curr.targetMrr, curr.currency), 0);
@@ -380,10 +401,15 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
                         <div className="flex items-center gap-1">
                           <button
                             onClick={() => handleDelete(item.id)}
-                            className="cursor-pointer text-stone-400 dark:text-stone-500 hover:text-rose-700 dark:hover:text-rose-400 p-1 transition-colors"
-                            title="Supprimer l'opportunité"
+                            onBlur={() => setConfirmDeleteId((curr) => (curr === item.id ? null : curr))}
+                            className={`cursor-pointer p-1 rounded-lg text-[10px] font-medium transition-colors ${
+                              confirmDeleteId === item.id
+                                ? 'bg-rose-600 text-white px-2'
+                                : 'text-stone-400 dark:text-stone-500 hover:text-rose-700 dark:hover:text-rose-400'
+                            }`}
+                            title={confirmDeleteId === item.id ? 'Cliquer pour confirmer' : "Supprimer l'opportunité"}
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            {confirmDeleteId === item.id ? 'Confirmer' : <Trash2 className="w-3.5 h-3.5" />}
                           </button>
                           <button
                             type="button"
@@ -395,17 +421,26 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
                           </button>
                         </div>
 
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-1.5">
+                          {st.key !== 'discovery' && (
+                            <button
+                              onClick={() => handleMoveStage(item.id, 'prev')}
+                              className="cursor-pointer p-1 bg-white dark:bg-white/[0.06] hover:bg-stone-50 dark:hover:bg-white/[0.12] border border-stone-200 dark:border-white/[0.1] text-stone-600 dark:text-stone-300 rounded-lg transition-colors"
+                              title="Revenir à l'étape précédente"
+                            >
+                              <ArrowLeft className="w-3 h-3" />
+                            </button>
+                          )}
                           <button
                             onClick={() => onNavigateToBlueprint(item.sectorId, item.title)}
-                            className="cursor-pointer text-[11px] font-medium text-blue-700 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300"
+                            className="cursor-pointer text-[11px] font-medium text-blue-700 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 px-1"
                           >
                             Plan IA
                           </button>
                           {st.key !== 'monetizing' && (
                             <button
                               onClick={() => handleMoveStage(item.id, 'next')}
-                              className="cursor-pointer px-2.5 py-1 bg-white dark:bg-white/[0.06] hover:bg-stone-50 dark:hover:bg-white/[0.12] border border-stone-200 dark:border-white/[0.1] text-[11px] font-medium text-stone-700 dark:text-stone-200 rounded-lg flex items-center gap-1 transition-colors"
+                              className="cursor-pointer px-2 py-1 bg-white dark:bg-white/[0.06] hover:bg-stone-50 dark:hover:bg-white/[0.12] border border-stone-200 dark:border-white/[0.1] text-[11px] font-medium text-stone-700 dark:text-stone-200 rounded-lg flex items-center gap-1 transition-colors"
                             >
                               <span>Avancer</span>
                               <ArrowRight className="w-3 h-3" />
@@ -424,8 +459,14 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
 
       {/* Add Item Modal */}
       {showAddModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-900/40 dark:bg-black/70 backdrop-blur-sm">
-          <div className="w-full max-w-md bg-white dark:bg-[#141720] border border-stone-200 dark:border-white/[0.1] rounded-2xl p-6 space-y-4 shadow-2xl">
+        <div
+          onClick={() => setShowAddModal(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-900/40 dark:bg-black/70 backdrop-blur-sm"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white dark:bg-[#141720] border border-stone-200 dark:border-white/[0.1] rounded-2xl p-6 space-y-4 shadow-2xl"
+          >
             <h3 className="font-display text-lg font-semibold text-stone-900 dark:text-stone-100">Ajouter une Opportunité au Pipeline</h3>
             <form onSubmit={handleCreate} className="space-y-4">
               <div className="space-y-1">

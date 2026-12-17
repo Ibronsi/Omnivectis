@@ -22,10 +22,52 @@ const TRACKED_EVENTS = [
 let eventSource: EventSource | null = null;
 let currentStatus: SseConnectionStatus = 'idle';
 let lastSignalsSnapshot: SignalsSnapshotPayload | null = null;
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let reconnectAttempt = 0;
+let manuallyStopped = false;
 
 const eventListeners = new Map<string, Set<EventCallback>>();
 const statusListeners = new Set<StatusCallback>();
 const attachedEventTargets = new Map<string, EventListener>();
+
+function clearReconnectTimer() {
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+}
+
+function detachCurrentEventSource() {
+  if (!eventSource) return;
+  for (const [evtName, handler] of attachedEventTargets.entries()) {
+    eventSource.removeEventListener(evtName, handler);
+  }
+  attachedEventTargets.clear();
+  eventSource.onopen = null;
+  eventSource.onerror = null;
+  eventSource.close();
+  eventSource = null;
+}
+
+function scheduleReconnect() {
+  if (manuallyStopped || reconnectTimer) return;
+  const delayMs = Math.min(30000, 2000 * Math.pow(2, reconnectAttempt));
+  reconnectAttempt = Math.min(reconnectAttempt + 1, 4);
+  reconnectTimer = setTimeout(async () => {
+    reconnectTimer = null;
+    if (manuallyStopped || eventSource) return;
+    try {
+      const freshToken = await refreshIdToken();
+      if (!manuallyStopped && !eventSource) {
+        startLiveStream(freshToken || undefined);
+      }
+    } catch {
+      if (!manuallyStopped) {
+        scheduleReconnect();
+      }
+    }
+  }, delayMs);
+}
 
 function setSseStatus(status: SseConnectionStatus) {
   currentStatus = status;
@@ -55,12 +97,14 @@ function dispatchLiveEvent(eventName: string, data: any) {
 
 export function startLiveStream(idTokenOverride?: string): void {
   if (typeof window === 'undefined' || eventSource) return;
+  manuallyStopped = false;
+  clearReconnectTimer();
 
   const idToken = idTokenOverride || getCachedIdToken();
   if (!idToken) {
     refreshIdToken()
       .then((fresh) => {
-        if (fresh && !eventSource) {
+        if (fresh && !eventSource && !manuallyStopped) {
           startLiveStream(fresh);
         }
       })
@@ -83,11 +127,14 @@ export function startLiveStream(idTokenOverride?: string): void {
   eventSource = es;
 
   es.onopen = () => {
+    reconnectAttempt = 0;
     setSseStatus('live');
   };
 
   es.onerror = () => {
     setSseStatus('error');
+    detachCurrentEventSource();
+    scheduleReconnect();
   };
 
   attachedEventTargets.clear();
@@ -96,6 +143,7 @@ export function startLiveStream(idTokenOverride?: string): void {
       try {
         const msg = evt as MessageEvent;
         const parsed = JSON.parse(msg.data);
+        reconnectAttempt = 0;
         setSseStatus('live');
         dispatchLiveEvent(evtName, parsed);
       } catch {
@@ -108,21 +156,16 @@ export function startLiveStream(idTokenOverride?: string): void {
 }
 
 export function stopLiveStream(): void {
-  if (!eventSource) {
-    setSseStatus('idle');
-    return;
-  }
-  for (const [evtName, handler] of attachedEventTargets.entries()) {
-    eventSource.removeEventListener(evtName, handler);
-  }
-  attachedEventTargets.clear();
-  eventSource.close();
-  eventSource = null;
+  manuallyStopped = true;
+  clearReconnectTimer();
+  reconnectAttempt = 0;
+  detachCurrentEventSource();
   setSseStatus('idle');
 }
 
 export function restartLiveStream(idTokenOverride?: string): void {
   stopLiveStream();
+  manuallyStopped = false;
   startLiveStream(idTokenOverride);
 }
 

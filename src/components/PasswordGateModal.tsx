@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Eye,
   EyeOff,
@@ -34,6 +34,15 @@ export const PasswordGateModal: React.FC<PasswordGateModalProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [loadingPassword, setLoadingPassword] = useState<boolean>(false);
   const [loadingGoogle, setLoadingGoogle] = useState<boolean>(false);
+  const mountedRef = useRef<boolean>(true);
+  const signInPendingRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   if (!isOpen) return null;
 
@@ -45,6 +54,7 @@ export const PasswordGateModal: React.FC<PasswordGateModalProps> = ({
     setErrorMsg(null);
 
     const result = await verifyPasswordOnServer(password.trim());
+    if (!mountedRef.current) return;
 
     if (result.success) {
       setLoadingPassword(false);
@@ -56,26 +66,41 @@ export const PasswordGateModal: React.FC<PasswordGateModalProps> = ({
     }
   };
 
-  const handleGoogleSignIn = async () => {
+  const handleGoogleSignIn = () => {
+    if (signInPendingRef.current || loadingGoogle) return;
+    signInPendingRef.current = true;
     setLoadingGoogle(true);
     setErrorMsg(null);
-    try {
-      await signInWithGoogle();
-      onGoogleSuccess();
-    } catch (err: any) {
-      const code = err?.code || '';
-      if (code === 'auth/popup-closed-by-user') {
-        setErrorMsg('La fenêtre de connexion Google a été fermée avant la validation.');
-      } else if (code === 'auth/popup-blocked') {
-        setErrorMsg('Le navigateur a bloqué la fenêtre Google. Autorisez les pop-ups puis réessayez.');
-      } else if (code === 'auth/cancelled-popup-request') {
-        setErrorMsg('Une autre tentative de connexion est déjà en cours.');
-      } else {
-        setErrorMsg(err?.message || 'Impossible de finaliser la connexion Google.');
-      }
-    } finally {
-      setLoadingGoogle(false);
-    }
+
+    // Invoke signInWithGoogle synchronously from click handler so browser preserves popup activation
+    signInWithGoogle()
+      .then(() => {
+        if (!mountedRef.current) return;
+        onGoogleSuccess();
+      })
+      .catch((err: any) => {
+        if (!mountedRef.current) return;
+        const code = err?.code || '';
+        if (code === 'auth/popup-closed-by-user') {
+          setErrorMsg('La fenêtre de connexion Google a été fermée avant la validation.');
+        } else if (code === 'auth/popup-blocked') {
+          setErrorMsg('Le navigateur a bloqué la fenêtre Google. Autorisez les pop-ups puis réessayez.');
+        } else if (code === 'auth/cancelled-popup-request') {
+          setErrorMsg('Une autre tentative de connexion est déjà en cours.');
+        } else if (code === 'auth/web-storage-unsupported') {
+          setErrorMsg('Le stockage navigateur tiers est bloqué. Autorisez les cookies pour ce site ou ouvrez l\'application dans un nouvel onglet.');
+        } else if (code === 'auth/unauthorized-domain') {
+          setErrorMsg('Ce domaine n\'est pas autorisé pour l\'authentification Google.');
+        } else {
+          setErrorMsg(err?.message || 'Impossible de finaliser la connexion Google.');
+        }
+      })
+      .finally(() => {
+        signInPendingRef.current = false;
+        if (mountedRef.current) {
+          setLoadingGoogle(false);
+        }
+      });
   };
 
   return (

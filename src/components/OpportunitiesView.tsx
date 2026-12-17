@@ -9,6 +9,9 @@ import {
   Layers,
   ArrowRight,
   Database,
+  Users,
+  Share2,
+  BookmarkCheck,
 } from 'lucide-react';
 import { StrictOpportunity, CountryCode, MarketSignal, SourceHealthItem, SignalsSnapshotPayload } from '../types/market';
 import { GEO_PROFILES } from '../data/geoProfiles';
@@ -17,18 +20,23 @@ import {
   subscribeLiveEvent,
   subscribeSseStatus,
 } from '../utils/liveStream';
+import { SocialPostModal, SocialPostSource } from './SocialPostModal';
+import { parseJsonResponse, isSafeExternalUrl } from '../utils/api';
 
 interface OpportunitiesViewProps {
   countryCode: CountryCode;
   onOpenDigitalKit: (opp: StrictOpportunity) => void;
   onOpenPhysicalPlan: (opp: StrictOpportunity) => void;
   onAddToPipeline?: (opp: StrictOpportunity) => void;
+  onFindProspects?: (opp: StrictOpportunity) => void;
 }
 
 export const OpportunitiesView: React.FC<OpportunitiesViewProps> = ({
   countryCode,
   onOpenDigitalKit,
   onOpenPhysicalPlan,
+  onAddToPipeline,
+  onFindProspects,
 }) => {
   const [opportunities, setOpportunities] = useState<StrictOpportunity[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
@@ -40,6 +48,7 @@ export const OpportunitiesView: React.FC<OpportunitiesViewProps> = ({
   const [liveSignals, setLiveSignals] = useState<MarketSignal[]>([]);
   const [sourceHealth, setSourceHealth] = useState<SourceHealthItem[]>([]);
   const [sseConnected, setSseConnected] = useState<boolean>(false);
+  const [socialModalSource, setSocialModalSource] = useState<SocialPostSource | null>(null);
 
   const currentProfile = GEO_PROFILES[countryCode] || GEO_PROFILES.NER;
 
@@ -76,7 +85,7 @@ export const OpportunitiesView: React.FC<OpportunitiesViewProps> = ({
     });
 
     fetch('/api/signals/live')
-      .then((res) => (res.ok ? res.json() : null))
+      .then((res) => (res.ok ? parseJsonResponse(res) : null))
       .then((data) => {
         if (Array.isArray(data?.signals)) setLiveSignals(data.signals);
         if (Array.isArray(data?.sourceHealth)) setSourceHealth(data.sourceHealth);
@@ -104,12 +113,16 @@ export const OpportunitiesView: React.FC<OpportunitiesViewProps> = ({
     return () => unsubOpp();
   }, [countryCode]);
 
-  const fetchOpportunities = async () => {
+  const requestSeqRef = React.useRef<number>(0);
+
+  const fetchOpportunities = async (targetCountry = countryCode) => {
+    const seq = ++requestSeqRef.current;
     setLoading(true);
     setErrorMsg(null);
     try {
-      const res = await fetch(`/api/opportunities?countryCode=${countryCode}`);
-      const data = await res.json();
+      const res = await fetch(`/api/opportunities?countryCode=${targetCountry}`);
+      const data = await parseJsonResponse(res);
+      if (seq !== requestSeqRef.current) return;
       if (!res.ok) {
         throw new Error(data?.error || `Erreur serveur HTTP ${res.status}`);
       }
@@ -117,17 +130,27 @@ export const OpportunitiesView: React.FC<OpportunitiesViewProps> = ({
         setOpportunities(data.opportunities);
       }
     } catch (e: any) {
+      if (seq !== requestSeqRef.current) return;
       setErrorMsg(e?.message || 'Impossible de charger les opportunités locales.');
     } finally {
-      setLoading(false);
+      if (seq === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
-    fetchOpportunities();
+    setOpportunities([]);
+    setInsufficientMsg(null);
+    setErrorMsg(null);
+    fetchOpportunities(countryCode);
+    return () => {
+      requestSeqRef.current += 1;
+    };
   }, [countryCode]);
 
   const handleSynthesize = async () => {
+    const seq = ++requestSeqRef.current;
     setSynthesizing(true);
     setErrorMsg(null);
     setInsufficientMsg(null);
@@ -137,7 +160,8 @@ export const OpportunitiesView: React.FC<OpportunitiesViewProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ countryCode }),
       });
-      const data = await res.json();
+      const data = await parseJsonResponse(res);
+      if (seq !== requestSeqRef.current) return;
       if (!res.ok) {
         throw new Error(data?.error || `Erreur serveur HTTP ${res.status}`);
       }
@@ -149,9 +173,12 @@ export const OpportunitiesView: React.FC<OpportunitiesViewProps> = ({
         setErrorMsg(data.error);
       }
     } catch (e: any) {
+      if (seq !== requestSeqRef.current) return;
       setErrorMsg(e?.message || 'Erreur lors de la synthèse des opportunités.');
     } finally {
-      setSynthesizing(false);
+      if (seq === requestSeqRef.current) {
+        setSynthesizing(false);
+      }
     }
   };
 
@@ -454,15 +481,17 @@ export const OpportunitiesView: React.FC<OpportunitiesViewProps> = ({
 
                           <div className="flex items-center gap-2.5 shrink-0">
                             {renderStatusText(src.status || 'live')}
-                            <a
-                              href={src.sourceUrl}
-                              target="_blank"
-                              rel="noreferrer noopener"
-                              className="text-blue-700 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 p-1 transition-colors"
-                              title="Ouvrir la source officielle"
-                            >
-                              <ExternalLink className="w-3.5 h-3.5" />
-                            </a>
+                            {isSafeExternalUrl(src.sourceUrl) && (
+                              <a
+                                href={src.sourceUrl}
+                                target="_blank"
+                                rel="noreferrer noopener"
+                                className="text-blue-700 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 p-1 transition-colors"
+                                title="Ouvrir la source officielle"
+                              >
+                                <ExternalLink className="w-3.5 h-3.5" />
+                              </a>
+                            )}
                           </div>
                         </div>
                       ))
@@ -504,32 +533,71 @@ export const OpportunitiesView: React.FC<OpportunitiesViewProps> = ({
                 </div>
 
                 {/* Primary Action */}
-                <div className="pt-2">
+                <div className="pt-2 flex flex-wrap items-center gap-2.5">
                   {isDigital ? (
                     <button
                       onClick={() => onOpenDigitalKit(opp)}
-                      className="cursor-pointer w-full py-2.5 px-4 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-xl transition-colors flex items-center justify-center gap-2 shadow-xs"
+                      className="cursor-pointer flex-1 min-w-[200px] py-2.5 px-4 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-xl transition-colors flex items-center justify-center gap-2 shadow-xs whitespace-nowrap"
                     >
                       <FileText className="w-4 h-4" />
-                      <span>Générer Dossier de Lancement Numérique</span>
+                      <span>Générer Dossier Numérique</span>
                       <ArrowRight className="w-3.5 h-3.5" />
                     </button>
                   ) : (
                     <button
                       onClick={() => onOpenPhysicalPlan(opp)}
-                      className="cursor-pointer w-full py-2.5 px-4 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 dark:bg-amber-600 dark:hover:bg-amber-500 rounded-xl transition-colors flex items-center justify-center gap-2 shadow-xs"
+                      className="cursor-pointer flex-1 min-w-[200px] py-2.5 px-4 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 dark:bg-amber-600 dark:hover:bg-amber-500 rounded-xl transition-colors flex items-center justify-center gap-2 shadow-xs whitespace-nowrap"
                     >
                       <Layers className="w-4 h-4" />
-                      <span>Générer Plan d'Exploitation Physique</span>
+                      <span>Générer Plan Physique</span>
                       <ArrowRight className="w-3.5 h-3.5" />
                     </button>
                   )}
+
+                  {onFindProspects && (
+                    <button
+                      type="button"
+                      onClick={() => onFindProspects(opp)}
+                      className="cursor-pointer py-2.5 px-4 text-xs font-semibold text-stone-800 dark:text-stone-100 bg-[#F6F4EF] dark:bg-[#0D1017] hover:bg-[#EAE5DC] dark:hover:bg-white/[0.08] border border-stone-200 dark:border-white/[0.1] rounded-xl transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
+                    >
+                      <Users className="w-4 h-4 text-blue-700 dark:text-blue-400" />
+                      <span>Trouver des clients réels</span>
+                    </button>
+                  )}
+
+                  {onAddToPipeline && (
+                    <button
+                      type="button"
+                      onClick={() => onAddToPipeline(opp)}
+                      className="cursor-pointer py-2.5 px-3.5 text-xs font-semibold text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/30 hover:bg-emerald-100 dark:hover:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-500/30 rounded-xl transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap"
+                      title="Suivre cette opportunité dans votre Pipeline"
+                    >
+                      <BookmarkCheck className="w-3.5 h-3.5" />
+                      <span>Pipeline</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => setSocialModalSource({ kind: 'opportunity', opportunity: opp })}
+                    className="cursor-pointer py-2.5 px-3.5 text-xs font-semibold text-stone-700 dark:text-stone-200 bg-[#F6F4EF] dark:bg-[#0D1017] hover:bg-[#EAE5DC] dark:hover:bg-white/[0.08] border border-stone-200 dark:border-white/[0.1] rounded-xl transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap"
+                    title="Générer un post Facebook ou article web sourcé"
+                  >
+                    <Share2 className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
+                    <span>Post FB / Web</span>
+                  </button>
                 </div>
               </article>
             );
           })}
         </div>
       )}
+
+      <SocialPostModal
+        source={socialModalSource}
+        countryCode={countryCode}
+        onClose={() => setSocialModalSource(null)}
+      />
     </div>
   );
 };

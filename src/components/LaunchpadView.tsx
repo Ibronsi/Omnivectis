@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Sparkles,
   DollarSign,
@@ -32,6 +32,7 @@ import {
   Trash2,
   Save,
   Printer,
+  Users,
 } from 'lucide-react';
 import {
   LaunchpadCircuit,
@@ -46,12 +47,15 @@ import { GEO_PROFILES } from '../data/geoProfiles';
 import { getEffectiveFxRateToEur, convertCurrency } from '../utils/currency';
 import { subscribeLiveEvent } from '../utils/liveStream';
 import { ActiveTab } from './Header';
+import { parseJsonResponse, safeCopyToClipboard } from '../utils/api';
 
 interface LaunchpadViewProps {
   initialSectorId?: SectorCategory;
   initialOpportunityTitle?: string;
+  initialNonce?: number;
   onAddToPipeline: (title: string, sectorId: SectorCategory, targetMrr: number) => void;
   onNavigateTab?: (tab: ActiveTab) => void;
+  onFindProspects?: (title: string, summary?: string) => void;
   countryCode?: CountryCode;
   liveRates?: LiveFxRates | null;
 }
@@ -59,8 +63,10 @@ interface LaunchpadViewProps {
 export const LaunchpadView: React.FC<LaunchpadViewProps> = ({
   initialSectorId = 'ai_deeptech',
   initialOpportunityTitle = 'Agents IA Spécialisés Conformité & Due Diligence B2B',
+  initialNonce = 0,
   onAddToPipeline,
   onNavigateTab,
+  onFindProspects,
   countryCode = 'NER',
   liveRates,
 }) => {
@@ -72,11 +78,25 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = ({
   const [opportunityTitle, setOpportunityTitle] = useState<string>(initialOpportunityTitle);
   const currentSector = ECONOMIC_SECTORS.find((s) => s.id === selectedSectorId) || ECONOMIC_SECTORS[0];
   const [circuit, setCircuit] = useState<LaunchpadCircuit | null>(null);
+  const [displayedMeta, setDisplayedMeta] = useState<{
+    sectorId: SectorCategory;
+    sectorName: string;
+    opportunityTitle: string;
+    createdAt?: string;
+    isArchived?: boolean;
+  } | null>(null);
   const [savedLaunchpads, setSavedLaunchpads] = useState<SavedLaunchpadRecord[]>([]);
   const [activeRecordId, setActiveRecordId] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [activeStep, setActiveStep] = useState<'offer' | 'outreach' | 'contract' | 'landing' | 'delivery' | 'cash_in'>('offer');
+
+  const initialNonceRef = useRef<number>(initialNonce);
+  initialNonceRef.current = initialNonce;
+  const latestTitleRef = useRef<string>(initialOpportunityTitle);
+  latestTitleRef.current = initialOpportunityTitle;
+  const savedLaunchpadsRef = useRef<SavedLaunchpadRecord[]>(savedLaunchpads);
+  savedLaunchpadsRef.current = savedLaunchpads;
 
   // Cash-in interactive tool states
   const [activePaymentRail, setActivePaymentRail] = useState<'mobile_money' | 'bank_transfer' | 'transfer_agency' | 'stripe'>(
@@ -91,9 +111,13 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = ({
     isAfricanUemoa ? 'direction@sahel-logistics.ne' : 'direction@groupe-horizon.fr'
   );
   const [userPhone, setUserPhone] = useState<string>('+227 90 24 58 12');
-  const [selectedMobileOperator, setSelectedMobileOperator] = useState<string>('Airtel Money Niger (*400#)');
-  const [selectedBank, setSelectedBank] = useState<string>('SONIBANK (Société Nigérienne de Banque)');
-  const [selectedAgency, setSelectedAgency] = useState<string>('NITA Transfert d Argent');
+  const [selectedMobileOperator, setSelectedMobileOperator] = useState<string>(
+    currentGeoProfile.mobileMoney[0] || ''
+  );
+  const [selectedBank, setSelectedBank] = useState<string>(currentGeoProfile.banks[0] || '');
+  const [selectedAgency, setSelectedAgency] = useState<string>(
+    currentGeoProfile.transferAgencies[0] || ''
+  );
   const [userIban, setUserIban] = useState<string>(
     isAfricanUemoa ? 'NE58 NE05 7010 0112 3456 7890 12' : 'FR76 1680 7000 4512 3456 7890 123'
   );
@@ -109,6 +133,10 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = ({
 
   // Copy & Save feedbacks
   const [copiedSection, setCopiedSection] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [paymentRefCode] = useState<string>(() => Math.floor(1000 + Math.random() * 9000).toString());
+  const [invoiceRefCode] = useState<string>(() => Math.floor(100 + Math.random() * 900).toString());
+  const profileLoadedRef = useRef<boolean>(false);
   const [savingProfile, setSavingProfile] = useState<boolean>(false);
   const [profileSaveStatus, setProfileSaveStatus] = useState<'saved' | 'error' | null>(null);
   const [queueingEmailKey, setQueueingEmailKey] = useState<string | null>(null);
@@ -126,6 +154,7 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = ({
 
   const applyProfileFromServer = (p?: CompanyProfile | null) => {
     if (!p) return;
+    profileLoadedRef.current = true;
     if (p.companyName) setUserCompanyName(p.companyName);
     if (p.nif) setUserNif(p.nif);
     if (p.phone) setUserPhone(p.phone);
@@ -138,31 +167,87 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = ({
     }
   };
 
+  // Keep geo-dependent defaults synchronized when switching countries
   useEffect(() => {
+    const profile = GEO_PROFILES[countryCode] || GEO_PROFILES.NER;
+    const uemoa = ['NER', 'SEN', 'CIV'].includes(countryCode);
+    setActivePaymentRail(uemoa ? 'mobile_money' : 'stripe');
+    setCashInAmount(Math.round(convertCurrency(1000, 'EUR', profile.currency, liveRates)));
+    setClientCompanyName(
+      uemoa ? 'Société Sahélienne des Travaux & Logistique' : 'Groupe Horizon & Associés'
+    );
+    setClientContactEmail(
+      uemoa ? 'direction@sahel-logistics.ne' : 'direction@groupe-horizon.fr'
+    );
+    if (!profileLoadedRef.current) {
+      if (profile.mobileMoney[0]) setSelectedMobileOperator(profile.mobileMoney[0]);
+      if (profile.banks[0]) setSelectedBank(profile.banks[0]);
+      if (profile.transferAgencies[0]) setSelectedAgency(profile.transferAgencies[0]);
+      setUserIban(uemoa ? 'NE58 NE05 7010 0112 3456 7890 12' : 'FR76 1680 7000 4512 3456 7890 123');
+    }
+  }, [countryCode]);
+
+  const loadLaunchpadRecord = (rec: SavedLaunchpadRecord, isArchived = true) => {
+    setActiveRecordId(rec.id);
+    setSelectedSectorId(rec.sectorId || 'ai_deeptech');
+    setOpportunityTitle(rec.opportunityTitle || '');
+    setCircuit(rec.circuit);
+    setDisplayedMeta({
+      sectorId: rec.sectorId || 'ai_deeptech',
+      sectorName: rec.sectorName || ECONOMIC_SECTORS[0].name,
+      opportunityTitle: rec.opportunityTitle || rec.circuit?.opportunityTitle || '',
+      createdAt: rec.createdAt,
+      isArchived,
+    });
+    setError(null);
+    setQueuedNotice(null);
+    setSaleCreatedNotice(null);
+  };
+
+  const handleResetToBlank = () => {
+    setActiveRecordId(null);
+    setCircuit(null);
+    setDisplayedMeta(null);
+    setError(null);
+    setQueuedNotice(null);
+    setSaleCreatedNotice(null);
+  };
+
+  useEffect(() => {
+    let cancelled = false;
     fetch('/api/profile')
-      .then((res) => (res.ok ? res.json() : null))
+      .then((res) => (res.ok ? parseJsonResponse(res) : null))
       .then((data) => {
-        if (data?.profile) {
+        if (!cancelled && data?.profile) {
           applyProfileFromServer(data.profile);
         }
       })
       .catch(() => {});
 
     fetch('/api/launchpads')
-      .then((res) => (res.ok ? res.json() : null))
+      .then((res) => (res.ok ? parseJsonResponse(res) : null))
       .then((data) => {
+        if (cancelled) return;
         if (Array.isArray(data?.launchpads)) {
           setSavedLaunchpads(data.launchpads);
+          const targetTitle = latestTitleRef.current.trim().toLowerCase();
           const matching = data.launchpads.find(
             (l: SavedLaunchpadRecord) =>
-              l.opportunityTitle.toLowerCase() === initialOpportunityTitle.toLowerCase()
+              l.opportunityTitle.trim().toLowerCase() === targetTitle
           );
-          const initialRec = matching || data.launchpads[0];
+          const initialRec = matching || (initialNonceRef.current === 0 ? data.launchpads[0] : undefined);
           if (initialRec) {
             setActiveRecordId(initialRec.id);
             setCircuit(initialRec.circuit);
-            setSelectedSectorId(initialRec.sectorId);
-            setOpportunityTitle(initialRec.opportunityTitle);
+            setSelectedSectorId(initialRec.sectorId || 'ai_deeptech');
+            setOpportunityTitle(initialRec.opportunityTitle || '');
+            setDisplayedMeta({
+              sectorId: initialRec.sectorId || 'ai_deeptech',
+              sectorName: initialRec.sectorName || ECONOMIC_SECTORS[0].name,
+              opportunityTitle: initialRec.opportunityTitle || initialRec.circuit?.opportunityTitle || '',
+              createdAt: initialRec.createdAt,
+              isArchived: true,
+            });
           }
         }
       })
@@ -180,7 +265,10 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = ({
         applyProfileFromServer(payload.profile);
       }
     });
-    return () => unsub();
+    return () => {
+      cancelled = true;
+      unsub();
+    };
   }, []);
 
   const handleSaveCompanyProfile = async () => {
@@ -211,6 +299,8 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = ({
     }
   };
 
+  const displayedTitle = displayedMeta?.opportunityTitle || circuit?.opportunityTitle || opportunityTitle;
+
   const handleQueueOutreach = async (key: string, label: string, subject: string, body: string) => {
     setQueueingEmailKey(key);
     setError(null);
@@ -220,15 +310,15 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          title: `${label} — ${opportunityTitle}`,
+          title: `${label} — ${displayedTitle}`,
           category: 'prospection_message',
           targetRecipient: clientContactEmail || undefined,
           contentPayload: `Objet : ${subject}\n\n${body}`,
-          sourceOpportunityTitle: opportunityTitle,
+          sourceOpportunityTitle: displayedTitle,
           countryCode,
         }),
       });
-      const data = await res.json();
+      const data = await parseJsonResponse(res);
       if (!res.ok) throw new Error(data?.error || `Erreur serveur HTTP ${res.status}`);
       setQueuedNotice(`« ${label} » ajouté à la file À Valider pour révision et envoi réel.`);
     } catch (e: any) {
@@ -256,7 +346,7 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           clientName: clientCompanyName || 'Client B2B',
-          opportunityTitle,
+          opportunityTitle: displayedTitle,
           amount: cashInAmount,
           currency: currentGeoProfile.currency,
           date: new Date().toISOString().split('T')[0],
@@ -265,7 +355,7 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = ({
           notes: cashInType === 'recurring' ? 'Abonnement mensuel (Launchpad)' : 'Forfait unique (Launchpad)',
         }),
       });
-      const data = await res.json();
+      const data = await parseJsonResponse(res);
       if (!res.ok) throw new Error(data?.error || `Erreur serveur HTTP ${res.status}`);
       setSaleCreatedNotice(
         `Vente En attente enregistrée (${cashInAmount.toLocaleString('fr-FR')} ${currentGeoProfile.currency} · ${clientCompanyName}).`
@@ -279,20 +369,21 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = ({
 
   const handleDeleteSaved = async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
+    if (confirmDeleteId !== id) {
+      setConfirmDeleteId(id);
+      return;
+    }
+    setConfirmDeleteId(null);
     try {
       const res = await fetch(`/api/launchpads/${id}`, { method: 'DELETE' });
-      const data = await res.json();
+      const data = await parseJsonResponse(res);
       if (res.ok && Array.isArray(data?.launchpads)) {
         setSavedLaunchpads(data.launchpads);
         if (activeRecordId === id) {
           if (data.launchpads.length > 0) {
-            setActiveRecordId(data.launchpads[0].id);
-            setCircuit(data.launchpads[0].circuit);
-            setSelectedSectorId(data.launchpads[0].sectorId);
-            setOpportunityTitle(data.launchpads[0].opportunityTitle);
+            loadLaunchpadRecord(data.launchpads[0], true);
           } else {
-            setActiveRecordId(null);
-            setCircuit(null);
+            handleResetToBlank();
           }
         }
       }
@@ -304,9 +395,15 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = ({
   const handleGenerateCircuit = async (titleToUse?: string, sectorIdToUse?: SectorCategory) => {
     setLoading(true);
     setError(null);
+    setQueuedNotice(null);
+    setSaleCreatedNotice(null);
+    setCircuit(null);
+    setActiveRecordId(null);
+    setDisplayedMeta(null);
+
     const secId = sectorIdToUse || selectedSectorId;
     const resolvedSector = ECONOMIC_SECTORS.find((s) => s.id === secId) || currentSector;
-    const finalTitle = titleToUse || opportunityTitle;
+    const finalTitle = (titleToUse || opportunityTitle || resolvedSector.niches[0]?.title || resolvedSector.name).trim();
 
     try {
       const res = await fetch('/api/launchpad/generate', {
@@ -316,13 +413,21 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = ({
           sectorId: secId,
           sectorName: resolvedSector.name,
           opportunityTitle: finalTitle,
+          countryCode,
         }),
       });
-      const data = await res.json();
+      const data = await parseJsonResponse(res);
       if (!res.ok || !data?.success || !data?.circuit) {
         throw new Error(data?.error || `Erreur serveur HTTP ${res.status}`);
       }
       setCircuit(data.circuit);
+      setDisplayedMeta({
+        sectorId: secId,
+        sectorName: resolvedSector.name,
+        opportunityTitle: finalTitle,
+        createdAt: data.record?.createdAt,
+        isArchived: false,
+      });
       if (data.record) {
         setActiveRecordId(data.record.id);
         setSavedLaunchpads((prev) => [data.record, ...prev.filter((l) => l.id !== data.record.id)]);
@@ -338,22 +443,38 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = ({
     setSelectedSectorId(initialSectorId);
     setOpportunityTitle(initialOpportunityTitle);
     setError(null);
-    const matching = savedLaunchpads.find(
-      (l) => l.opportunityTitle.toLowerCase() === initialOpportunityTitle.toLowerCase()
+    setQueuedNotice(null);
+    setSaleCreatedNotice(null);
+
+    if (initialNonce === 0) return;
+
+    const target = initialOpportunityTitle.trim().toLowerCase();
+    const matching = savedLaunchpadsRef.current.find(
+      (l) => l.opportunityTitle.trim().toLowerCase() === target
     );
     if (matching) {
       setActiveRecordId(matching.id);
       setCircuit(matching.circuit);
+      setDisplayedMeta({
+        sectorId: matching.sectorId || initialSectorId,
+        sectorName: matching.sectorName || ECONOMIC_SECTORS.find((s) => s.id === initialSectorId)?.name || '',
+        opportunityTitle: matching.opportunityTitle,
+        createdAt: matching.createdAt,
+        isArchived: true,
+      });
     } else {
       setActiveRecordId(null);
       setCircuit(null);
+      setDisplayedMeta(null);
     }
-  }, [initialSectorId, initialOpportunityTitle]);
+  }, [initialSectorId, initialOpportunityTitle, initialNonce]);
 
-  const copyToClipboard = (text: string, sectionKey: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedSection(sectionKey);
-    setTimeout(() => setCopiedSection(null), 2500);
+  const copyToClipboard = async (text: string, sectionKey: string) => {
+    const ok = await safeCopyToClipboard(text);
+    if (ok) {
+      setCopiedSection(sectionKey);
+      setTimeout(() => setCopiedSection(null), 2500);
+    }
   };
 
   return (
@@ -389,6 +510,8 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = ({
                   const firstNiche = newSector?.niches[0]?.title || 'Service B2B de Niche';
                   setOpportunityTitle(firstNiche);
                   setCircuit(null);
+                  setActiveRecordId(null);
+                  setDisplayedMeta(null);
                   setError(null);
                 }}
                 className="bg-[#F6F4EF] dark:bg-[#0D1017] border border-stone-200 dark:border-white/[0.08] text-xs text-stone-900 dark:text-stone-100 rounded-xl p-2.5 cursor-pointer focus:outline-none focus:bg-white dark:focus:bg-[#161A24] focus:border-blue-600 dark:focus:border-blue-500"
@@ -398,6 +521,9 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = ({
                     {s.name}
                   </option>
                 ))}
+                {!ECONOMIC_SECTORS.some((s) => s.id === selectedSectorId) && selectedSectorId && (
+                  <option value={selectedSectorId}>{selectedSectorId}</option>
+                )}
               </select>
 
               <input
@@ -443,12 +569,7 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = ({
             {savedLaunchpads.map((rec) => (
               <div
                 key={rec.id}
-                onClick={() => {
-                  setActiveRecordId(rec.id);
-                  setSelectedSectorId(rec.sectorId);
-                  setOpportunityTitle(rec.opportunityTitle);
-                  setCircuit(rec.circuit);
-                }}
+                onClick={() => loadLaunchpadRecord(rec, true)}
                 className={`cursor-pointer px-3 py-1.5 rounded-xl border text-xs flex items-center gap-2 transition-colors ${
                   activeRecordId === rec.id
                     ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-400 dark:border-emerald-500/40 text-stone-900 dark:text-stone-100 font-medium'
@@ -456,14 +577,36 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = ({
                 }`}
               >
                 <span className="truncate max-w-[260px]">{rec.opportunityTitle}</span>
-                <button
-                  type="button"
-                  onClick={(e) => handleDeleteSaved(rec.id, e)}
-                  className="text-stone-400 dark:text-stone-500 hover:text-rose-700 dark:hover:text-rose-400 cursor-pointer"
-                  title="Supprimer ce circuit"
-                >
-                  <Trash2 className="w-3 h-3" />
-                </button>
+                {confirmDeleteId === rec.id ? (
+                  <span className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                    <button
+                      type="button"
+                      onClick={(e) => handleDeleteSaved(rec.id, e)}
+                      className="cursor-pointer px-1.5 py-0.5 text-[10px] font-semibold text-white bg-rose-700 hover:bg-rose-800 rounded"
+                    >
+                      Confirmer
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setConfirmDeleteId(null);
+                      }}
+                      className="cursor-pointer px-1 py-0.5 text-[10px] text-stone-500 hover:text-stone-900 dark:hover:text-stone-100"
+                    >
+                      Non
+                    </button>
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={(e) => handleDeleteSaved(rec.id, e)}
+                    className="text-stone-400 dark:text-stone-500 hover:text-rose-700 dark:hover:text-rose-400 cursor-pointer"
+                    title="Supprimer ce circuit"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                )}
               </div>
             ))}
           </div>
@@ -508,8 +651,27 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = ({
         </div>
       )}
 
-      {circuit && (
+      {circuit && !loading && (
         <div className="space-y-6">
+          {displayedMeta?.isArchived && (
+            <div className="px-5 py-3 rounded-2xl bg-amber-50/80 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-500/30 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900 dark:text-amber-200 print:hidden">
+              <span>
+                Circuit affiché : <strong className="font-semibold">{displayedTitle}</strong>
+                {displayedMeta.createdAt
+                  ? ` (sauvegardé le ${new Date(displayedMeta.createdAt).toLocaleDateString('fr-FR')})`
+                  : ''}
+                . Modifiez les paramètres ci-dessus et cliquez sur « Régénérer » pour créer un nouveau circuit.
+              </span>
+              <button
+                type="button"
+                onClick={handleResetToBlank}
+                className="cursor-pointer font-semibold underline hover:text-amber-950 dark:hover:text-amber-100 shrink-0"
+              >
+                Nouveau circuit vierge
+              </button>
+            </div>
+          )}
+
           {/* Navigation Tabs across the 6 Gears */}
           <div className="flex items-center gap-1.5 p-1.5 bg-[#F2EFE9] dark:bg-[#0D1017] border border-stone-200 dark:border-white/[0.08] rounded-2xl overflow-x-auto text-xs">
             <button
@@ -590,7 +752,11 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = ({
 
                 <button
                   onClick={() =>
-                    onAddToPipeline(circuit.opportunityTitle, selectedSectorId, 15000)
+                    onAddToPipeline(
+                      displayedTitle,
+                      displayedMeta?.sectorId || selectedSectorId,
+                      Math.round(convertCurrency(15000, 'EUR', currentGeoProfile.currency, liveRates))
+                    )
                   }
                   className="cursor-pointer px-3.5 py-2 text-xs font-medium text-stone-800 dark:text-stone-200 bg-[#F6F4EF] dark:bg-[#0D1017] hover:bg-[#EAE5DC] dark:hover:bg-white/[0.08] border border-stone-200 dark:border-white/[0.08] rounded-xl transition-colors flex items-center gap-2 shrink-0"
                 >
@@ -701,13 +867,30 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = ({
               </div>
 
               {/* Targeting Filter Instructions */}
-              <div className="p-6 bg-[#F6F4EF]/70 dark:bg-[#0D1017]/60 text-xs space-y-1.5">
-                <span className="font-semibold text-blue-700 dark:text-blue-400 text-xs block">
-                  Filtres de Ciblage Sales Navigator / Apollo
-                </span>
-                <p className="text-stone-700 dark:text-stone-300 font-mono leading-relaxed">
-                  {circuit.outreachSequence.targetFilters}
-                </p>
+              <div className="p-6 bg-[#F6F4EF]/70 dark:bg-[#0D1017]/60 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="space-y-1.5">
+                  <span className="font-semibold text-blue-700 dark:text-blue-400 text-xs block">
+                    Filtres de Ciblage Sales Navigator / Apollo
+                  </span>
+                  <p className="text-stone-700 dark:text-stone-300 font-mono leading-relaxed">
+                    {circuit.outreachSequence.targetFilters}
+                  </p>
+                </div>
+                {onFindProspects && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onFindProspects(
+                        displayedTitle,
+                        circuit.commercialOffer?.heroPromise || circuit.tagline || ''
+                      )
+                    }
+                    className="cursor-pointer px-3.5 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-xl transition-colors flex items-center gap-2 whitespace-nowrap shrink-0"
+                  >
+                    <Users className="w-3.5 h-3.5" />
+                    <span>Trouver des entreprises réelles</span>
+                  </button>
+                )}
               </div>
 
               {/* Emails Cadence */}
@@ -1434,6 +1617,9 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = ({
                               {op}
                             </option>
                           ))}
+                          {!currentGeoProfile.mobileMoney.includes(selectedMobileOperator) && selectedMobileOperator && (
+                            <option value={selectedMobileOperator}>{selectedMobileOperator}</option>
+                          )}
                         </select>
                       </div>
 
@@ -1460,13 +1646,13 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = ({
                         <button
                           onClick={() => {
                             const mmMsg = `Bonjour,\n\n` +
-                              `Faisant suite à notre accord concernant : ${opportunityTitle},\n` +
+                              `Faisant suite à notre accord concernant : ${displayedTitle},\n` +
                               `voici les coordonnées pour effectuer le règlement sécurisé par Mobile Money :\n\n` +
                               `📱 Opérateur : ${selectedMobileOperator}\n` +
                               `📞 Numéro récepteur : ${userPhone}\n` +
                               `👤 Titulaire du compte : ${userCompanyName}\n` +
                               `💰 Montant net à transférer : ${cashInAmount.toLocaleString('fr-FR')} ${currentGeoProfile.currencySymbol} (${cashInType === 'recurring' ? 'Abonnement mensuel' : 'Forfait complet'})\n` +
-                              `📝 Référence obligatoire à inscrire : ACC-${Date.now().toString().slice(-4)}\n\n` +
+                              `📝 Référence obligatoire à inscrire : ACC-${paymentRefCode}\n\n` +
                               `Dès confirmation de la transaction par SMS de l'opérateur, nous activons immédiatement vos livrables.\n\n` +
                               `Merci pour votre confiance,\n${userCompanyName}`;
                             copyToClipboard(mmMsg, 'mmMessage');
@@ -1481,13 +1667,13 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = ({
                       <div className="p-4 bg-white dark:bg-[#141720] border border-stone-200 dark:border-white/[0.08] rounded-xl font-mono text-xs text-stone-800 dark:text-stone-200 leading-relaxed whitespace-pre-line">
                         {`Bonjour,
 
-Faisant suite à notre accord concernant : ${opportunityTitle}, voici les coordonnées pour effectuer le règlement sécurisé par Mobile Money :
+Faisant suite à notre accord concernant : ${displayedTitle}, voici les coordonnées pour effectuer le règlement sécurisé par Mobile Money :
 
 📱 Opérateur : ${selectedMobileOperator}
 📞 Numéro récepteur : ${userPhone}
 👤 Titulaire du compte : ${userCompanyName}
 💰 Montant net à transférer : ${cashInAmount.toLocaleString('fr-FR')} ${currentGeoProfile.currencySymbol} (${cashInType === 'recurring' ? 'Abonnement mensuel renouvelable' : "Forfait complet d'intégration"})
-📝 Référence obligatoire : ACC-${Date.now().toString().slice(-4)}
+📝 Référence obligatoire : ACC-${paymentRefCode}
 
 Dès réception du SMS de notification de l'opérateur, vos accès et livrables sont déployés sous 2h.
 
@@ -1523,7 +1709,7 @@ ${userCompanyName}`}
 
                         <button
                           onClick={() => {
-                            const invoiceText = `=== FACTURE PRO-FORMA B2B N° FAC-${new Date().getFullYear()}-${Date.now().toString().slice(-3)} ===\n` +
+                            const invoiceText = `=== FACTURE PRO-FORMA B2B N° FAC-${new Date().getFullYear()}-${invoiceRefCode} ===\n` +
                               `ÉMETTEUR :\n` +
                               `Raison Sociale : ${userCompanyName}\n` +
                               `Identifiant Légal : ${userNif}\n` +
@@ -1533,14 +1719,14 @@ ${userCompanyName}`}
                               `Email Contact : ${clientContactEmail}\n` +
                               `Date d'émission : ${new Date().toLocaleDateString('fr-FR')}\n\n` +
                               `DÉSIGNATION DE LA PRESTATION :\n` +
-                              `- Service : ${opportunityTitle}\n` +
+                              `- Service : ${displayedTitle}\n` +
                               `- Nature : ${cashInType === 'recurring' ? 'Prestation mensuelle récurrente' : 'Déploiement opérationnel clé en main'}\n` +
                               `- Montant Net à Régler : ${cashInAmount.toLocaleString('fr-FR')} ${currentGeoProfile.currencySymbol}\n\n` +
                               `COORDONNÉES BANCAIRES POUR LE VIREMENT :\n` +
                               `Banque Domiciliataire : ${selectedBank}\n` +
                               `Titulaire : ${userCompanyName}\n` +
                               `RIB / IBAN UEMOA : ${userIban}\n` +
-                              `Référence à inscrire impérativement : FAC-${new Date().getFullYear()}-${Date.now().toString().slice(-3)}\n\n` +
+                              `Référence à inscrire impérativement : FAC-${new Date().getFullYear()}-${invoiceRefCode}\n\n` +
                               `Dispositions légales : Facture conforme aux règles de l'OHADA et du Code Général des Impôts.`;
                             copyToClipboard(invoiceText, 'bankInvoice');
                           }}
@@ -1567,6 +1753,9 @@ ${userCompanyName}`}
                               {bank}
                             </option>
                           ))}
+                          {!currentGeoProfile.banks.includes(selectedBank) && selectedBank && (
+                            <option value={selectedBank}>{selectedBank}</option>
+                          )}
                         </select>
                       </div>
 
@@ -1599,7 +1788,7 @@ ${userCompanyName}`}
                       <div className="flex justify-between items-center text-xs py-1">
                         <div>
                           <span className="text-stone-500 dark:text-stone-400 block text-[11px]">Désignation :</span>
-                          <strong className="text-stone-900 dark:text-stone-100 font-medium">{opportunityTitle}</strong>
+                          <strong className="text-stone-900 dark:text-stone-100 font-medium">{displayedTitle}</strong>
                         </div>
                         <div className="text-right">
                           <span className="text-stone-500 dark:text-stone-400 block text-[11px]">Total Net à Payer :</span>
@@ -1650,6 +1839,9 @@ ${userCompanyName}`}
                               {agency}
                             </option>
                           ))}
+                          {!currentGeoProfile.transferAgencies.includes(selectedAgency) && selectedAgency && (
+                            <option value={selectedAgency}>{selectedAgency}</option>
+                          )}
                         </select>
                       </div>
 
@@ -1850,7 +2042,7 @@ ${userCompanyName}`}
                     <div className="text-[11px] text-stone-500 dark:text-stone-400 font-sans">Frais d'Encaissement</div>
                     <div className="text-lg font-semibold text-rose-700 dark:text-rose-400 tabular-nums mt-1">
                       {activePaymentRail === 'bank_transfer'
-                        ? '0 FCFA'
+                        ? `0 ${currentGeoProfile.currencySymbol}`
                         : `-${Math.round(cashInAmount * 0.015).toLocaleString('fr-FR')} ${currentGeoProfile.currencySymbol}`}
                     </div>
                     <div className="text-[10px] text-stone-500 dark:text-stone-400 mt-0.5 font-sans">
